@@ -1,7 +1,7 @@
 // Command forkbox probes the host, runs the baseline benchmark every
 // later stage is compared against, and (Stage 1) runs a workload in
 // new namespaces. Usage: forkbox probe | bench [n] |
-// run [--rootfs DIR] [--hostname NAME] -- cmd [args...] |
+// run [--rootfs DIR] [--hostname NAME] [--memory-mb N] [--pids-max N] [--cpu-percent N] [--keep-caps] [--no-seccomp] -- cmd [args...] |
 // bench-container [n]
 package main
 
@@ -18,7 +18,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: forkbox probe | bench [n] | run [--rootfs DIR] [--hostname NAME] -- cmd [args...] | bench-container [n]")
+		fmt.Fprintln(os.Stderr, "usage: forkbox probe | bench [n] | run [--rootfs DIR] [--hostname NAME] [--memory-mb N] [--pids-max N] [--cpu-percent N] [--keep-caps] [--no-seccomp] -- cmd [args...] | bench-container [n]")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -126,6 +126,27 @@ func parseRun(args []string) (container.Config, error) {
 				return cfg, fmt.Errorf("run: --hostname needs a name")
 			}
 			cfg.Hostname, args = args[1], args[2:]
+		case "--memory-mb", "--pids-max", "--cpu-percent":
+			if len(args) < 2 {
+				return cfg, fmt.Errorf("run: %s needs a number", args[0])
+			}
+			v, err := strconv.ParseInt(args[1], 10, 64)
+			if err != nil || v <= 0 {
+				return cfg, fmt.Errorf("run: %s must be a positive integer", args[0])
+			}
+			switch args[0] {
+			case "--memory-mb":
+				cfg.MemoryMaxMB = v
+			case "--pids-max":
+				cfg.PidsMax = v
+			case "--cpu-percent":
+				cfg.CPUPercent = v
+			}
+			args = args[2:]
+		case "--keep-caps":
+			cfg.KeepCapabilities, args = true, args[1:]
+		case "--no-seccomp":
+			cfg.DisableSeccomp, args = true, args[1:]
 		default:
 			cfg.Args = args
 			return cfg, cfg.Validate()

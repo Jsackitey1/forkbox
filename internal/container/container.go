@@ -6,9 +6,11 @@
 // fresh /proc, and execs the workload, so the workload is PID 1 in its
 // own PID namespace and cannot see host processes.
 //
-// This is deliberately not yet a security boundary: capabilities,
-// seccomp, and cgroup v2 limits are the next slices. Nothing here
-// claims isolation beyond namespace separation.
+// Hardening (hardening.go) drops all capabilities, sets
+// no_new_privs, installs a seccomp denylist, and applies optional
+// cgroup v2 limits. That is defense in depth, not the final
+// boundary: the workload still shares the host kernel until the
+// microVM stage.
 package container
 
 import (
@@ -29,6 +31,15 @@ type Config struct {
 	Hostname string   // UTS hostname; defaults to "forkbox"
 	Rootfs   string   // optional; pivot_root target. Empty keeps host root.
 	Args     []string // workload argv; Args[0] is resolved before exec
+
+	// Hardening is on by default; these are debugging escape hatches.
+	KeepCapabilities bool
+	DisableSeccomp   bool
+
+	// Optional cgroup v2 ceilings; zero means unlimited.
+	MemoryMaxMB int64
+	PidsMax     int64
+	CPUPercent  int64 // 100 = one full core
 }
 
 // Validate checks a Config without touching the host.
@@ -44,6 +55,9 @@ func (c Config) Validate() error {
 		if !info.IsDir() {
 			return fmt.Errorf("container: rootfs %q is not a directory", c.Rootfs)
 		}
+	}
+	if c.MemoryMaxMB < 0 || c.PidsMax < 0 || c.CPUPercent < 0 {
+		return errors.New("container: limits must not be negative")
 	}
 	if strings.ContainsAny(c.Hostname, " \t/") {
 		return fmt.Errorf("container: invalid hostname %q", c.Hostname)
@@ -85,6 +99,8 @@ func Run(cfg Config) error {
 		ChildEnv+"=1",
 		"FORKBOX_HOSTNAME="+cfg.hostname(),
 		"FORKBOX_ROOTFS="+cfg.Rootfs,
+		fmt.Sprintf("FORKBOX_KEEP_CAPS=%v", cfg.KeepCapabilities),
+		fmt.Sprintf("FORKBOX_NO_SECCOMP=%v", cfg.DisableSeccomp),
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags: syscall.CLONE_NEWUTS |
@@ -92,6 +108,18 @@ func Run(cfg Config) error {
 			syscall.CLONE_NEWNS |
 			syscall.CLONE_NEWIPC |
 			syscall.CLONE_NEWNET,
+	}
+	if dir, err := cfg.cgroupDir(); err != nil {
+		return err
+	} else if dir != "" {
+		defer os.Remove(dir)
+		fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY, 0)
+		if err != nil {
+			return fmt.Errorf("container: open cgroup: %w", err)
+		}
+		defer syscall.Close(fd)
+		cmd.SysProcAttr.UseCgroupFD = true
+		cmd.SysProcAttr.CgroupFD = fd
 	}
 	return cmd.Run()
 }
@@ -121,6 +149,10 @@ func ChildMain(args []string) error {
 		// with masked /proc paths the kernel refuses a fresh proc
 		// mount after pivot_root, so it has to happen before.
 	} else if err := mountProc("/proc"); err != nil {
+		return err
+	}
+	if err := harden(os.Getenv("FORKBOX_KEEP_CAPS") == "true",
+		os.Getenv("FORKBOX_NO_SECCOMP") == "true"); err != nil {
 		return err
 	}
 	argv0 := args[0]

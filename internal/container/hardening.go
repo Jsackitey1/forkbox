@@ -183,8 +183,10 @@ func installSeccomp() error {
 // The caller opens the directory and passes its fd via clone3
 // (SysProcAttr.CgroupFD), so the workload is limited from its first
 // instruction, then removes the directory after the run.
-func (c Config) cgroupDir() (string, error) {
-	if c.MemoryMaxMB == 0 && c.PidsMax == 0 && c.CPUPercent == 0 {
+// always forces cgroup creation even without limits: a detached
+// container needs its own cgroup for the freezer (pause/resume).
+func (c Config) cgroupDir(always bool) (string, error) {
+	if !always && c.MemoryMaxMB == 0 && c.PidsMax == 0 && c.CPUPercent == 0 {
 		return "", nil
 	}
 	dir, err := os.MkdirTemp("/sys/fs/cgroup", "forkbox-*")

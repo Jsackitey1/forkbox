@@ -1,8 +1,10 @@
 // Command forkbox probes the host, runs the baseline benchmark every
 // later stage is compared against, and (Stage 1) runs a workload in
 // new namespaces. Usage: forkbox probe | bench [n] |
-// run [--rootfs DIR] [--hostname NAME] [--memory-mb N] [--pids-max N] [--cpu-percent N] [--keep-caps] [--no-seccomp] -- cmd [args...] |
-// bench-container [n]
+// run [--detach [--id ID]] [--rootfs DIR] [--hostname NAME] [--memory-mb N] [--pids-max N] [--cpu-percent N] [--keep-caps] [--no-seccomp] -- cmd [args...] |
+// bench-container [n] | ps | pause ID | resume ID |
+// checkpoint ID [--out DIR] [--leave-paused] | restore DIR [--id ID] |
+// kill ID | bench-pause [n]
 package main
 
 import (
@@ -10,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"time"
 
 	"github.com/Jsackitey1/forkbox/internal/bench"
 	"github.com/Jsackitey1/forkbox/internal/container"
@@ -18,7 +21,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: forkbox probe | bench [n] | run [--rootfs DIR] [--hostname NAME] [--memory-mb N] [--pids-max N] [--cpu-percent N] [--keep-caps] [--no-seccomp] -- cmd [args...] | bench-container [n]")
+		fmt.Fprintln(os.Stderr, "usage: forkbox probe | bench [n] | run [--detach [--id ID]] [run flags] -- cmd [args...] | bench-container [n] | ps | pause ID | resume ID | checkpoint ID [--out DIR] [--leave-paused] | restore DIR [--id ID] | kill ID | bench-pause [n]")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -62,10 +65,19 @@ func main() {
 			os.Exit(1)
 		}
 	case "run":
-		cfg, err := parseRun(os.Args[2:])
+		cfg, detach, id, err := parseRun(os.Args[2:])
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
+		}
+		if detach {
+			state, err := container.Start(id, cfg)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			fmt.Printf("id=%s pid=%d status=%s log=%s\n", state.ID, state.PID, state.Status, state.LogPath)
+			return
 		}
 		if err := container.Run(cfg); err != nil {
 			if exitErr, ok := err.(*exec.ExitError); ok {
@@ -102,6 +114,107 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+	case "ps":
+		states, err := container.ListStates()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		for _, st := range states {
+			fmt.Printf("id=%s pid=%d status=%s cmd=%q\n", st.ID, st.PID, st.Status, st.Config.Args)
+		}
+	case "pause", "resume":
+		if len(os.Args) < 3 {
+			fmt.Fprintf(os.Stderr, "usage: forkbox %s ID\n", os.Args[1])
+			os.Exit(2)
+		}
+		fn := container.Pause
+		if os.Args[1] == "resume" {
+			fn = container.Resume
+		}
+		state, err := fn(os.Args[2])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Printf("id=%s pid=%d status=%s method=%s\n", state.ID, state.PID, state.Status, state.PauseMethod)
+	case "checkpoint":
+		if len(os.Args) < 3 {
+			fmt.Fprintln(os.Stderr, "usage: forkbox checkpoint ID [--out DIR] [--leave-paused]")
+			os.Exit(2)
+		}
+		out, leavePaused := "", false
+		for i := 3; i < len(os.Args); i++ {
+			switch os.Args[i] {
+			case "--out":
+				if i+1 >= len(os.Args) {
+					fmt.Fprintln(os.Stderr, "checkpoint: --out needs a directory")
+					os.Exit(2)
+				}
+				out, i = os.Args[i+1], i+1
+			case "--leave-paused":
+				leavePaused = true
+			default:
+				fmt.Fprintf(os.Stderr, "checkpoint: unknown flag %q\n", os.Args[i])
+				os.Exit(2)
+			}
+		}
+		if out == "" {
+			out = "forkbox-checkpoint-" + os.Args[2]
+		}
+		meta, size, err := container.Checkpoint(os.Args[2], out, leavePaused)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Printf("checkpoint=%s processes=%d size_bytes=%d criu_available=%v memory_restored=%v\n",
+			out, len(meta.Processes), size, meta.CRIUAvailable, meta.MemoryRestored)
+		fmt.Println("note:", meta.Note)
+	case "restore":
+		if len(os.Args) < 3 {
+			fmt.Fprintln(os.Stderr, "usage: forkbox restore DIR [--id ID]")
+			os.Exit(2)
+		}
+		id := ""
+		for i := 3; i < len(os.Args); i++ {
+			if os.Args[i] == "--id" && i+1 < len(os.Args) {
+				id, i = os.Args[i+1], i+1
+			} else {
+				fmt.Fprintf(os.Stderr, "restore: unknown flag %q\n", os.Args[i])
+				os.Exit(2)
+			}
+		}
+		state, meta, err := container.Restore(os.Args[2], id)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Printf("id=%s pid=%d status=%s memory_restored=%v\n", state.ID, state.PID, state.Status, meta.MemoryRestored)
+		fmt.Println("note: workload relaunched from checkpoint config; memory state was not restored (no CRIU)")
+	case "kill":
+		if len(os.Args) < 3 {
+			fmt.Fprintln(os.Stderr, "usage: forkbox kill ID")
+			os.Exit(2)
+		}
+		if err := container.Kill(os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Printf("id=%s killed\n", os.Args[2])
+	case "bench-pause":
+		n := 50
+		if len(os.Args) > 2 {
+			v, err := strconv.Atoi(os.Args[2])
+			if err != nil || v <= 0 {
+				fmt.Fprintln(os.Stderr, "bench-pause: n must be a positive integer")
+				os.Exit(2)
+			}
+			n = v
+		}
+		if err := benchPause(n); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", os.Args[1])
 		os.Exit(2)
@@ -109,30 +222,32 @@ func main() {
 }
 
 // parseRun parses: run [--rootfs DIR] [--hostname NAME] -- cmd [args...]
-func parseRun(args []string) (container.Config, error) {
+func parseRun(args []string) (container.Config, bool, string, error) {
 	var cfg container.Config
+	var detach bool
+	var id string
 	for len(args) > 0 {
 		switch args[0] {
 		case "--":
 			cfg.Args = args[1:]
-			return cfg, cfg.Validate()
+			return cfg, detach, id, cfg.Validate()
 		case "--rootfs":
 			if len(args) < 2 {
-				return cfg, fmt.Errorf("run: --rootfs needs a directory")
+				return cfg, detach, id, fmt.Errorf("run: --rootfs needs a directory")
 			}
 			cfg.Rootfs, args = args[1], args[2:]
 		case "--hostname":
 			if len(args) < 2 {
-				return cfg, fmt.Errorf("run: --hostname needs a name")
+				return cfg, detach, id, fmt.Errorf("run: --hostname needs a name")
 			}
 			cfg.Hostname, args = args[1], args[2:]
 		case "--memory-mb", "--pids-max", "--cpu-percent":
 			if len(args) < 2 {
-				return cfg, fmt.Errorf("run: %s needs a number", args[0])
+				return cfg, detach, id, fmt.Errorf("run: %s needs a number", args[0])
 			}
 			v, err := strconv.ParseInt(args[1], 10, 64)
 			if err != nil || v <= 0 {
-				return cfg, fmt.Errorf("run: %s must be a positive integer", args[0])
+				return cfg, detach, id, fmt.Errorf("run: %s must be a positive integer", args[0])
 			}
 			switch args[0] {
 			case "--memory-mb":
@@ -143,14 +258,53 @@ func parseRun(args []string) (container.Config, error) {
 				cfg.CPUPercent = v
 			}
 			args = args[2:]
+		case "--detach":
+			detach, args = true, args[1:]
+		case "--id":
+			if len(args) < 2 {
+				return cfg, detach, id, fmt.Errorf("run: --id needs a name")
+			}
+			id, detach, args = args[1], true, args[2:]
 		case "--keep-caps":
 			cfg.KeepCapabilities, args = true, args[1:]
 		case "--no-seccomp":
 			cfg.DisableSeccomp, args = true, args[1:]
 		default:
 			cfg.Args = args
-			return cfg, cfg.Validate()
+			return cfg, detach, id, cfg.Validate()
 		}
 	}
-	return cfg, cfg.Validate()
+	return cfg, detach, id, cfg.Validate()
+}
+
+// benchPause times pause and resume separately on one sleeping
+// container, through the same bench harness as the cold-start numbers.
+func benchPause(n int) error {
+	state, err := container.Start("", container.Config{Args: []string{"/bin/sleep", "3600"}})
+	if err != nil {
+		return err
+	}
+	defer container.Kill(state.ID)
+	var pauseSamples, resumeSamples []bench.Sample
+	for i := 0; i < n; i++ {
+		start := time.Now()
+		if _, err := container.Pause(state.ID); err != nil {
+			return err
+		}
+		pauseSamples = append(pauseSamples, bench.Sample{Operation: "pause", Duration: time.Since(start)})
+		start = time.Now()
+		if _, err := container.Resume(state.ID); err != nil {
+			return err
+		}
+		resumeSamples = append(resumeSamples, bench.Sample{Operation: "resume", Duration: time.Since(start)})
+	}
+	var summaries []bench.Summary
+	for _, samples := range [][]bench.Sample{pauseSamples, resumeSamples} {
+		summary, err := bench.Summarize(samples)
+		if err != nil {
+			return err
+		}
+		summaries = append(summaries, summary)
+	}
+	return bench.WriteCSV(os.Stdout, summaries)
 }

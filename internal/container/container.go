@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // ChildEnv marks the re-executed process as the container init.
@@ -28,18 +29,19 @@ const ChildEnv = "FORKBOX_CONTAINER_CHILD"
 
 // Config describes one container run.
 type Config struct {
-	Hostname string   // UTS hostname; defaults to "forkbox"
-	Rootfs   string   // optional; pivot_root target. Empty keeps host root.
-	Args     []string // workload argv; Args[0] is resolved before exec
+	Hostname string   `json:"hostname,omitempty"` // UTS hostname; defaults to "forkbox"
+	Rootfs   string   `json:"rootfs,omitempty"`   // optional; pivot_root target. Empty keeps host root.
+	Args     []string `json:"args"`               // workload argv; Args[0] is resolved before exec
+	Env      []string `json:"env,omitempty"`      // workload environment; empty inherits forkbox's
 
 	// Hardening is on by default; these are debugging escape hatches.
-	KeepCapabilities bool
-	DisableSeccomp   bool
+	KeepCapabilities bool `json:"keep_capabilities,omitempty"`
+	DisableSeccomp   bool `json:"disable_seccomp,omitempty"`
 
 	// Optional cgroup v2 ceilings; zero means unlimited.
-	MemoryMaxMB int64
-	PidsMax     int64
-	CPUPercent  int64 // 100 = one full core
+	MemoryMaxMB int64 `json:"memory_max_mb,omitempty"`
+	PidsMax     int64 `json:"pids_max,omitempty"`
+	CPUPercent  int64 `json:"cpu_percent,omitempty"` // 100 = one full core
 }
 
 // Validate checks a Config without touching the host.
@@ -76,26 +78,141 @@ func (c Config) hostname() string {
 // workload's exit status is returned as an *exec.ExitError, matching
 // exec.Cmd.Run, so callers can propagate the exit code.
 func Run(cfg Config) error {
-	if err := cfg.Validate(); err != nil {
+	cmd, cgroup, fd, err := prepare(cfg, false)
+	if err != nil {
 		return err
+	}
+	if fd >= 0 {
+		defer syscall.Close(fd)
+	}
+	if cgroup != "" {
+		defer os.Remove(cgroup)
+	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
+// Start launches a detached container and records its state, so later
+// forkbox invocations can pause, checkpoint, or kill it by ID. The
+// workload's stdout/stderr go to a log file in the state directory.
+// A cgroup is always created when the host allows it, because the
+// freezer is the preferred pause mechanism; if cgroup creation fails
+// the container still starts and pause falls back to SIGSTOP, which
+// the state record makes visible via PauseMethod after a pause.
+func Start(id string, cfg Config) (State, error) {
+	if err := cfg.Validate(); err != nil {
+		return State{}, err
+	}
+	if id == "" {
+		var err error
+		if id, err = newID(); err != nil {
+			return State{}, err
+		}
+	}
+	if !validID(id) {
+		return State{}, fmt.Errorf("container: invalid id %q", id)
+	}
+	if _, err := LoadState(id); err == nil {
+		return State{}, fmt.Errorf("container: id %s already exists", id)
+	}
+	cmd, cgroup, fd, err := prepare(cfg, true)
+	if err != nil {
+		// Cgroup creation is the only prepare step that can fail for
+		// host-policy reasons; retry without it rather than refuse
+		// to start, and let pause use the signal fallback.
+		cmd, cgroup, fd, err = prepare(cfg, false)
+		if err != nil {
+			return State{}, err
+		}
+	}
+	if fd >= 0 {
+		defer syscall.Close(fd) // clone3 has consumed it once Start returns
+	}
+	logPath := filepath.Join(StateDir(), "containers", id, "output.log")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+		return State{}, fmt.Errorf("container: state dir: %w", err)
+	}
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		return State{}, fmt.Errorf("container: create log: %w", err)
+	}
+	defer logFile.Close()
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	if err := cmd.Start(); err != nil {
+		if cgroup != "" {
+			os.Remove(cgroup)
+		}
+		return State{}, fmt.Errorf("container: start: %w", err)
+	}
+	// Reap in the background so a short-lived workload does not sit
+	// as a zombie child of this process; after forkbox exits the
+	// workload is reparented and init reaps it.
+	go cmd.Wait()
+	state := State{
+		ID: id, PID: cmd.Process.Pid, Config: cfg, CgroupDir: cgroup,
+		Status: "running", CreatedAt: time.Now().UTC(), LogPath: logPath,
+	}
+	if err := state.save(); err != nil {
+		return State{}, err
+	}
+	return state, nil
+}
+
+// Kill terminates a detached container (SIGKILL to the whole tree;
+// the PID namespace init dying kills every process in it) and removes
+// its state record and cgroup.
+func Kill(id string) error {
+	state, err := LoadState(id)
+	if err != nil {
+		return err
+	}
+	if state.Alive() {
+		// Unfreeze first: a frozen process cannot act on signals
+		// until thawed (SIGKILL is the exception, but thawing is
+		// cheap and keeps behaviour obvious).
+		_, _ = Resume(id)
+		if err := signalTree(state.PID, syscall.SIGKILL); err != nil {
+			return err
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for state.Alive() && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if state.Alive() {
+			return fmt.Errorf("container: %s (pid %d) did not die", id, state.PID)
+		}
+	}
+	if state.CgroupDir != "" {
+		os.Remove(state.CgroupDir) // fails harmlessly if still populated
+	}
+	return removeState(id)
+}
+
+// prepare builds the re-exec command. alwaysCgroup forces cgroup
+// creation for detached containers (freezer pause); foreground runs
+// only create one when limits are set.
+// The returned fd is the cgroup directory fd for clone3 (-1 if none);
+// the caller closes it after the process starts.
+func prepare(cfg Config, alwaysCgroup bool) (*exec.Cmd, string, int, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, "", -1, err
 	}
 	self, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("container: locate self: %w", err)
+		return nil, "", -1, fmt.Errorf("container: locate self: %w", err)
 	}
-	// Resolve the workload path in the parent, while the host PATH and
-	// root still apply; after pivot_root it may not exist at that path,
-	// in which case the caller passes a path inside the rootfs.
 	argv := append([]string(nil), cfg.Args...)
 	if cfg.Rootfs == "" {
 		if resolved, err := exec.LookPath(argv[0]); err == nil {
 			argv[0] = resolved
 		}
 	}
-
 	cmd := exec.Command(self, append([]string{"__child"}, argv...)...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.Env = append(os.Environ(),
+	env := cfg.Env
+	if len(env) == 0 {
+		env = os.Environ()
+	}
+	cmd.Env = append(append([]string(nil), env...),
 		ChildEnv+"=1",
 		"FORKBOX_HOSTNAME="+cfg.hostname(),
 		"FORKBOX_ROOTFS="+cfg.Rootfs,
@@ -109,19 +226,22 @@ func Run(cfg Config) error {
 			syscall.CLONE_NEWIPC |
 			syscall.CLONE_NEWNET,
 	}
-	if dir, err := cfg.cgroupDir(); err != nil {
-		return err
-	} else if dir != "" {
-		defer os.Remove(dir)
-		fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY, 0)
+	dir, err := cfg.cgroupDir(alwaysCgroup)
+	if err != nil {
+		return nil, "", -1, err
+	}
+	fd := -1
+	if dir != "" {
+		var err error
+		fd, err = syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 		if err != nil {
-			return fmt.Errorf("container: open cgroup: %w", err)
+			os.Remove(dir)
+			return nil, "", -1, fmt.Errorf("container: open cgroup: %w", err)
 		}
-		defer syscall.Close(fd)
 		cmd.SysProcAttr.UseCgroupFD = true
 		cmd.SysProcAttr.CgroupFD = fd
 	}
-	return cmd.Run()
+	return cmd, dir, fd, nil
 }
 
 // ChildMain is the container init. It runs after the namespaces exist

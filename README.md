@@ -4,16 +4,6 @@ A forkable sandbox runtime in Go, built incrementally from Linux containers towa
 
 > **Note:** Forkbox is under active development and is not intended as a production security boundary. Container stages harden workloads with namespaces, capability drops, seccomp, and cgroup v2 ceilings as defense in depth, while sharing the host kernel until the KVM microVM stages are implemented.
 
-## Status
-
-| Component | Status | Highlights |
-| --- | --- | --- |
-| Host probe & benchmark harness | Implemented | Host capability probe (`probe`), latency summary & CSV harness (`bench`) |
-| Container runtime | Implemented | UTS/PID/mount/IPC/net namespaces, `pivot_root`, `/proc` mount, capability drop, `no_new_privs`, seccomp denylist, cgroup v2 limits (`run`, `bench-container`) |
-| Container lifecycle & checkpoint | Implemented | Detached containers (`--detach`, `ps`, `kill`), cgroup v2 freezer / `SIGSTOP` pause & resume (`pause`, `resume`, `bench-pause`), `/proc` metadata checkpoint & config restore (`checkpoint`, `restore`) |
-| KVM microVM & virtio devices | Planned | Minimal Go VMM on `/dev/kvm`, virtio-mmio, vsock guest agent |
-| VM snapshot, CoW fork & benchmarks | Planned | `MAP_PRIVATE` memory restore, clone reseeding, comparative evaluation |
-
 ## Requirements
 
 - **Linux:** Go 1.23+, Linux kernel with namespaces and cgroup v2 (root or sufficient privileges for namespace, mount, and cgroup operations).
@@ -55,36 +45,6 @@ sudo ./forkbox run \
   --cpu-percent 50 \
   -- /bin/sh -c 'hostname && echo pid=$$ && ps aux'
 ```
-
-## CLI Reference
-
-```text
-forkbox probe
-forkbox bench [n]
-forkbox run [flags] -- <cmd> [args...]
-forkbox bench-container [n]
-forkbox ps
-forkbox pause <id>
-forkbox resume <id>
-forkbox checkpoint <id> [--out DIR] [--leave-paused]
-forkbox restore <dir> [--id ID]
-forkbox kill <id>
-forkbox bench-pause [n]
-```
-
-### `run` Flags
-
-| Flag | Description |
-| --- | --- |
-| `--rootfs DIR` | Target directory to `pivot_root` into (omitting keeps host root) |
-| `--hostname NAME` | UTS hostname inside the container (default: `forkbox`) |
-| `--memory-mb N` | cgroup v2 `memory.max` limit in MiB |
-| `--pids-max N` | cgroup v2 `pids.max` process limit |
-| `--cpu-percent N` | cgroup v2 `cpu.max` quota (`100` = one full core) |
-| `--detach` | Run in the background and record state on disk |
-| `--id ID` | Assign a custom container ID (implies `--detach`) |
-| `--keep-caps` | Skip dropping Linux capabilities (debugging) |
-| `--no-seccomp` | Skip installing the seccomp BPF filter (debugging / arm64) |
 
 ### Detached Lifecycle & Checkpoints
 
@@ -138,4 +98,4 @@ Makefile                Containerized build, test, demo, and benchmark targets
 
 ## Author
 
-Joseph Sackitey — Computer Science and Physics, Gettysburg College.
+Joseph Sackitey — Computer Science and Physics.

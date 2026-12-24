@@ -78,20 +78,6 @@ All benchmark subcommands output CSV with `min_us`, `p50_us`, `p95_us`, `max_us`
 - `forkbox bench-container [n]` — container cold start of `/bin/true`
 - `forkbox bench-pause [n]` — pause and resume latency on a sleeping container
 
-## Project Layout
-
-```text
-cmd/forkbox/            CLI entrypoint
-internal/
-  bench/                Timing and percentile/CSV benchmark harness
-  hostprobe/            Host OS, kernel, cgroup v2, and /dev/kvm detection
-  container/            Namespace runtime, hardening, state, pause/resume, checkpoint
-scripts/
-  dev-entrypoint.sh     Delegates cgroup v2 controllers inside the dev container
-Dockerfile.dev          Linux + Go 1.23 + Alpine rootfs dev environment
-Makefile                Containerized build, test, demo, and benchmark targets
-```
-
 ## License
 
 [MIT](LICENSE)

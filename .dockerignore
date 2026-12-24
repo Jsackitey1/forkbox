@@ -1,0 +1,6 @@
+.git
+forkbox
+*.test
+forkbox-checkpoint-*
+PLAN.md
+.DS_Store

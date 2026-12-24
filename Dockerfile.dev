@@ -1,0 +1,32 @@
+# syntax=docker/dockerfile:1
+
+# Minimal Alpine rootfs bundled for Stage 1 pivot_root testing (--rootfs /opt/alpine-rootfs).
+FROM alpine:3.21 AS alpine-rootfs
+
+FROM golang:1.23-bookworm
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    iproute2 \
+    procps \
+    strace \
+    util-linux \
+    && rm -rf /var/lib/apt/lists/*
+
+# Populate a clean Alpine rootfs directory for `forkbox run --rootfs /opt/alpine-rootfs`.
+COPY --from=alpine-rootfs /bin /opt/alpine-rootfs/bin
+COPY --from=alpine-rootfs /etc /opt/alpine-rootfs/etc
+COPY --from=alpine-rootfs /lib /opt/alpine-rootfs/lib
+COPY --from=alpine-rootfs /sbin /opt/alpine-rootfs/sbin
+COPY --from=alpine-rootfs /usr /opt/alpine-rootfs/usr
+COPY --from=alpine-rootfs /var /opt/alpine-rootfs/var
+RUN mkdir -p /opt/alpine-rootfs/dev /opt/alpine-rootfs/proc /opt/alpine-rootfs/sys \
+             /opt/alpine-rootfs/tmp /opt/alpine-rootfs/root /opt/alpine-rootfs/run \
+    && chmod 1777 /opt/alpine-rootfs/tmp
+
+COPY scripts/dev-entrypoint.sh /usr/local/bin/dev-entrypoint.sh
+RUN chmod +x /usr/local/bin/dev-entrypoint.sh
+
+WORKDIR /workspace
+ENTRYPOINT ["/usr/local/bin/dev-entrypoint.sh"]
+CMD ["bash"]

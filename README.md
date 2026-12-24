@@ -1,223 +1,141 @@
 # Forkbox
 
-A forkable microVM sandbox runtime in Go.
+A forkable sandbox runtime in Go, built incrementally from Linux containers toward minimal KVM microVMs with copy-on-write snapshot/fork.
 
-**Status:** research and design phase. No runtime code yet. This README is
-the plan I am building from, stage by stage.
+> **Note:** Forkbox is under active development and is not intended as a production security boundary. Container stages harden workloads with namespaces, capability drops, seccomp, and cgroup v2 ceilings as defense in depth, while sharing the host kernel until the KVM microVM stages are implemented.
 
-## What I want to build
+## Status
 
-A Go sandbox runtime that starts untrusted code in a container first, then
-in my own minimal KVM microVM, then adds snapshot/fork with copy-on-write
-memory, a vsock-only control and egress path, and benchmarks against runc,
-gVisor, and Firecracker.
+| Component | Status | Highlights |
+| --- | --- | --- |
+| Host probe & benchmark harness | Implemented | Host capability probe (`probe`), latency summary & CSV harness (`bench`) |
+| Container runtime | Implemented | UTS/PID/mount/IPC/net namespaces, `pivot_root`, `/proc` mount, capability drop, `no_new_privs`, seccomp denylist, cgroup v2 limits (`run`, `bench-container`) |
+| Container lifecycle & checkpoint | Implemented | Detached containers (`--detach`, `ps`, `kill`), cgroup v2 freezer / `SIGSTOP` pause & resume (`pause`, `resume`, `bench-pause`), `/proc` metadata checkpoint & config restore (`checkpoint`, `restore`) |
+| KVM microVM & virtio devices | Planned | Minimal Go VMM on `/dev/kvm`, virtio-mmio, vsock guest agent |
+| VM snapshot, CoW fork & benchmarks | Planned | `MAP_PRIVATE` memory restore, clone reseeding, comparative evaluation |
 
-Containers alone are a known tutorial. A VMM alone is a known exercise.
-The combination, plus snapshot/fork and measured isolation tradeoffs, is
-the interesting part.
+## Requirements
 
-The industry problem behind it: AI agents run code nobody has reviewed.
-That needs strong isolation, fast start, cheap idle state, fork for
-parallel evaluation, and credentials that never enter the guest.
+- **Linux:** Go 1.23+, Linux kernel with namespaces and cgroup v2 (root or sufficient privileges for namespace, mount, and cgroup operations).
+- **macOS (or any Docker host):** Docker with the included Linux dev container (`Dockerfile.dev` and `Makefile`), which bundles Go 1.23, an Alpine rootfs at `/opt/alpine-rootfs`, and cgroup v2 subtree delegation.
+- **Architecture note:** The current seccomp BPF denylist in `internal/container/hardening.go` targets `x86_64`. On `arm64` Linux, pass `--no-seccomp` (handled automatically by the `Makefile` demos).
 
-Every stage below ends in a demo that stands on its own.
+## Quick Start
 
-## Threat model
+### With Docker (macOS or Linux)
 
-- The workload is hostile and may have root inside the sandbox.
-- The guest must not reach the host filesystem, other sandboxes, cloud
-  metadata endpoints, or credentials.
-- Credentials live on the host. If the workload needs an API, a host-side
-  proxy injects the credential after checking egress policy.
-- I am not claiming production safety. The goal is measured behavior on
-  stated hardware under this threat model.
+Build the dev image once, then run tests, probes, demos, or benchmarks inside it:
 
-## Research map
+```bash
+make dev-build
+make test
+make probe
+make demo-stage1
+make demo-stage2
+```
 
-Reading order, and what each piece teaches:
+Run `make help` to see all available targets (`shell`, `build`, `vet`, `test`, `probe`, `bench`, `bench-container`, `bench-pause`, `demo-stage1`, `demo-stage2`, `clean`).
 
-1. **Containers and the OCI boundary.** An OCI bundle is `config.json`
-   plus a rootfs; a runtime implements state/create/start/kill/delete.
-   runc is the reference implementation: namespaces, cgroups, mounts,
-   capabilities, seccomp, then exec and leave. Study libcontainer for the
-   re-exec init pattern, `pivot_root`, capability bounding sets, and the
-   cgroup v2 manager. Plan 9's per-process namespaces are the intellectual
-   origin of Linux namespaces; Inferno's Dis VM is an early
-   one-OS-instance-per-app sandbox.
-2. **gVisor, the user-space kernel.** Sentry implements Linux syscalls in
-   Go; Gofer mediates filesystem access. No KVM needed, runs on ordinary
-   cloud VMs. Cost: syscall and small-file I/O overhead, incomplete
-   syscall surface. Lesson: isolation can come from reimplementing the
-   interface, not only from hardware.
-3. **Firecracker and microVM specialization (NSDI 2020).** Minimal VMM on
-   KVM: direct kernel load, no BIOS, no PCI, virtio-net, virtio-block,
-   serial, vsock; about 125 ms boot and under 5 MiB VMM overhead in the
-   paper's setup; process-per-VM; a jailer confines the VMM itself.
-   Lesson: remove devices, because every emulated device parses
-   untrusted guest input.
-4. **LightVM and unikernels (SOSP 2017).** "My VM is Lighter (and Safer)
-   than your Container" booted unikernel VMs in 2.3 ms and packed
-   thousands per host by redesigning Xen's control plane and shrinking
-   guests. Lesson: the toolstack is often the bottleneck, and guest size
-   dominates density.
-5. **Snapshot, checkpoint, fork.** Firecracker snapshot memory is mapped
-   `MAP_PRIVATE`: pages load on demand, writes become private, and many
-   restores share unmodified pages. Cloning copies RNG state and
-   identifiers, so clones need reseeding (VMGenID) and fresh identities.
-   CRIU checkpoints process trees and containers in user space, with lazy
-   restore through userfaultfd. Live migration is pre-copy with KVM
-   dirty-page tracking, or post-copy with pages faulted in on demand.
-   The 2026 agent-sandbox pattern: warm snapshot, copy-on-write forks,
-   checkpoint while the model thinks, no NIC, vsock-only egress through a
-   host proxy. One measured Go/Firecracker build ran 64 idle forks of a
-   512 MiB VM at about 3 MiB of host memory each, with 25 ms snapshot
-   restore on bare metal.
-6. **Adjacent frontiers.** Kata Containers (OCI UX, VM underneath),
-   Flintlock and the Firecracker Go SDK (Go orchestration over VMMs),
-   E2B's runtime (snapshot resume and fork for agents), WebAssembly/WASI
-   capability isolation, and confidential VMs (AMD SEV-SNP, Intel TDX)
-   that encrypt guest memory even from the hypervisor.
+### Native Linux
 
-## Build path
+```bash
+go build -o forkbox ./cmd/forkbox
+go vet ./...
+go test -v ./...
 
-Built continuously, in dependency order. Each stage has an exit demo.
+# Inspect host readiness (kernel, cgroup v2, /dev/kvm)
+./forkbox probe
 
-### Stage 0: Host and harness
+# Run an isolated workload with resource limits
+sudo ./forkbox run \
+  --rootfs /path/to/alpine-rootfs \
+  --hostname sandbox-demo \
+  --memory-mb 64 \
+  --pids-max 32 \
+  --cpu-percent 50 \
+  -- /bin/sh -c 'hostname && echo pid=$$ && ps aux'
+```
 
-- Linux host with KVM: check `ls -l /dev/kvm` and
-  `grep -E 'vmx|svm' /proc/cpuinfo`. Bare metal or nested virtualization;
-  macOS has no KVM, and benchmarks on nested virt do not generalize.
-- Repo layout: `cmd/`, `internal/`, `bench/`, `docs/`. CI runs
-  `go vet` and `go test`.
-- Benchmark harness first: timing helpers, CSV output, host-facts capture
-  (CPU, kernel, KVM version) so every number is reproducible.
+## CLI Reference
 
-Exit: empty runtime binary plus a benchmark that times process startup.
+```text
+forkbox probe
+forkbox bench [n]
+forkbox run [flags] -- <cmd> [args...]
+forkbox bench-container [n]
+forkbox ps
+forkbox pause <id>
+forkbox resume <id>
+forkbox checkpoint <id> [--out DIR] [--leave-paused]
+forkbox restore <dir> [--id ID]
+forkbox kill <id>
+forkbox bench-pause [n]
+```
 
-### Stage 1: Container runtime (runc-lite)
+### `run` Flags
 
-- Run an Alpine rootfs with UTS/PID/mount/IPC/net/user namespaces via the
-  re-exec child pattern.
-- `pivot_root`, mount proc/sys/dev, drop capabilities, `no_new_privs`,
-  seccomp allowlist profile.
-- cgroup v2 limits: `cpu.max`, `memory.max`, `pids.max`. Verify a fork
-  bomb and a memory hog are contained.
-- OCI-style `config.json` subset; create/start/kill/delete/state
-  lifecycle; signal forwarding and zombie reaping as PID 1.
+| Flag | Description |
+| --- | --- |
+| `--rootfs DIR` | Target directory to `pivot_root` into (omitting keeps host root) |
+| `--hostname NAME` | UTS hostname inside the container (default: `forkbox`) |
+| `--memory-mb N` | cgroup v2 `memory.max` limit in MiB |
+| `--pids-max N` | cgroup v2 `pids.max` process limit |
+| `--cpu-percent N` | cgroup v2 `cpu.max` quota (`100` = one full core) |
+| `--detach` | Run in the background and record state on disk |
+| `--id ID` | Assign a custom container ID (implies `--detach`) |
+| `--keep-caps` | Skip dropping Linux capabilities (debugging) |
+| `--no-seccomp` | Skip installing the seccomp BPF filter (debugging / arm64) |
 
-Exit demo: a shell that cannot see host processes, with limits enforced
-and escape attempts failing.
+### Detached Lifecycle & Checkpoints
 
-### Stage 2: Checkpoint/restore for containers
+Detached container state and logs are stored under `$FORKBOX_STATE_DIR` (defaults to `$XDG_STATE_HOME/forkbox` or `~/.local/state/forkbox`):
 
-- Pause/resume via the freezer cgroup first, then CRIU integration.
-- Measure checkpoint size and time against memory footprint; try lazy
-  restore.
+```bash
+# Start a detached container
+./forkbox run --detach --id demo1 -- /bin/sh -c 'i=0; while true; do i=$((i+1)); echo $i; sleep 1; done'
+./forkbox ps
 
-Exit demo: a counter process checkpoints, gets killed, restores, and
-keeps counting. This teaches state serialization before VM snapshots.
+# Pause (cgroup v2 freezer when available, otherwise SIGSTOP fallback) and resume
+./forkbox pause demo1
+./forkbox resume demo1
 
-### Stage 3: Minimal KVM VMM in Go
+# Snapshot /proc state and config, then relaunch under a new ID
+./forkbox checkpoint demo1 --out ./ckpt-demo1
+./forkbox restore ./ckpt-demo1 --id demo2
 
-- Open `/dev/kvm`, create the VM, map guest RAM, create vCPUs, load a
-  tiny kernel and BusyBox initramfs, serial console through port I/O
-  exits. Handle `KVM_EXIT_IO`, `KVM_EXIT_HLT`, and MMIO exits. One vCPU
-  first, then SMP.
-- gokvm (about 1.5k lines of Go, standard library only) is a reference
-  for how KVM is driven from userland. I am writing my own and noting
-  what I read.
+# Terminate and clean up
+./forkbox kill demo1
+./forkbox kill demo2
+```
 
-Exit demo: Linux boots to a shell prompt in my VMM.
+> **Checkpoint note:** Without CRIU, `checkpoint` captures the container configuration, environment, process tree, and raw `/proc` snapshots (`status`, `cmdline`, `environ`, `maps`, `stat`, `exe`, `cwd`, and open `fd` targets). Memory and register state are not captured (`memory_restored=false`), and `restore` relaunches the recorded workload in a fresh container.
 
-### Stage 4: virtio devices
+### Benchmarks
 
-- virtio-mmio transport and virtqueue implementation: descriptor rings,
-  available/used rings, notifications.
-- virtio-blk backed by a file, virtio-vsock for host-guest control,
-  virtio-rng. virtio-net over TAP only if a stage needs it.
-- Guest agent: a small Go binary in the guest listening on vsock for
-  exec, file transfer, health, and idle reporting.
+All benchmark subcommands output CSV with `min_us`, `p50_us`, `p95_us`, `max_us`, and `mean_us` (default `n=50`):
 
-Exit demo: exec a command inside the microVM from the host CLI, with no
-network interface in the guest.
+- `forkbox bench [n]` — baseline fork+exec of `/bin/true`
+- `forkbox bench-container [n]` — container cold start of `/bin/true`
+- `forkbox bench-pause [n]` — pause and resume latency on a sleeping container
 
-### Stage 5: Snapshot and fork
+## Project Layout
 
-- Pause vCPUs; serialize vCPU registers, interrupt controller, and device
-  state; write guest memory to a file; restore into a new VMM process
-  with memory mapped `MAP_PRIVATE` for copy-on-write sharing.
-- Clone uniqueness: reseed the RNG, new vsock path, new MAC/IP if
-  networking exists, clock correction.
-- Disk: read-only shared rootfs plus a per-fork copy-on-write overlay.
+```text
+cmd/forkbox/            CLI entrypoint
+internal/
+  bench/                Timing and percentile/CSV benchmark harness
+  hostprobe/            Host OS, kernel, cgroup v2, and /dev/kvm detection
+  container/            Namespace runtime, hardening, state, pause/resume, checkpoint
+scripts/
+  dev-entrypoint.sh     Delegates cgroup v2 controllers inside the dev container
+Dockerfile.dev          Linux + Go 1.23 + Alpine rootfs dev environment
+Makefile                Containerized build, test, demo, and benchmark targets
+```
 
-Exit demo: boot once, snapshot, fork 16 copies, run a different command
-in each, and show shared versus private memory from `/proc`.
+## License
 
-### Stage 6: Agent sandbox layer
-
-- Warm pool of restored VMs; checkout/checkin; idle detection from the
-  guest agent (in-flight execs, background processes); pause for short
-  idle, hibernate (snapshot plus kill the VMM) for long idle.
-- Egress: no NIC by default; HTTP proxy over vsock on the host with an
-  allowlist; credentials injected by the proxy, never in the guest.
-- Per-sandbox accounting: CPU time, private/shared memory, disk writes,
-  egress bytes. Timeouts and a kill switch.
-
-Exit demo: create a sandbox, run untrusted code, checkpoint while idle,
-fork for parallel attempts, destroy.
-
-### Stage 7: Evaluation
-
-Compare against runc, gVisor `runsc`, and Firecracker on the same host
-and workload:
-
-- Cold start, snapshot restore, and fork latency: p50/p99, scaling at
-  1/8/32/64 concurrent forks.
-- Memory per idle sandbox: private, shared, total host cost at density.
-- Syscall overhead: getpid, open/read/write, stat-heavy package installs.
-- I/O throughput, and idle cost: paused versus hibernated versus running.
-- Security surface: device count, host syscalls allowed by seccomp,
-  lines of code in the trusted path, escape-test results.
-
-Results go in `docs/evaluation.md`, with charts generated from bench CSVs.
-
-## Research questions
-
-1. How much of fork cost is memory dirtying versus VMM/device setup?
-2. Does lazy page loading (`MAP_PRIVATE` / userfaultfd) beat eager copy
-   at agent-workload working-set sizes, and where is the crossover?
-3. Pause versus hibernate: at what idle duration does hibernation win,
-   given snapshot write cost?
-4. No-NIC plus vsock proxy versus virtio-net plus nftables: latency,
-   throughput, and attack-surface difference for package installs?
-5. Container versus gVisor versus microVM for the same agent tasks:
-   where does each boundary actually cost time?
-
-## Risks and honest limits
-
-- Go and namespaces need the re-exec pattern, and possibly a small C
-  bootstrap like runc's nsexec for setns edge cases.
-- KVM device emulation bugs are security bugs. Keep the device model
-  tiny; fuzz virtqueue parsing if time allows.
-- Snapshot formats are version-sensitive. Version the format from day 1.
-- Benchmarks must label the host. Nested-virtualization numbers do not
-  generalize to bare metal.
-
-## References
-
-- Firecracker, "Lightweight Virtualization for Serverless Applications,"
-  NSDI 2020. https://www.usenix.org/conference/nsdi20/presentation/agache
-- Manco et al., "My VM is Lighter (and Safer) than your Container,"
-  SOSP 2017. https://dl.acm.org/doi/10.1145/3132747.3132763
-- gVisor. https://gvisor.dev/
-- runc and the OCI Runtime Specification.
-  https://github.com/opencontainers/runc
-- gokvm, a KVM hypervisor in Go. https://github.com/bobuhiro11/gokvm
-- Flintlock, microVM lifecycle management in Go.
-  https://github.com/liquidmetal-dev/flintlock
-- CRIU checkpoint/restore. https://criu.org/
-- E2B runtime. https://github.com/e2b-dev/runtime
+[MIT](LICENSE)
 
 ## Author
 
-Joseph Sackitey. Computer Science and Physics, Gettysburg College.
+Joseph Sackitey — Computer Science and Physics, Gettysburg College.

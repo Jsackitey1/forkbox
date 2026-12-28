@@ -1,10 +1,11 @@
 // Command forkbox probes the host, runs the baseline benchmark every
-// later stage is compared against, and (Stage 1) runs a workload in
-// new namespaces. Usage: forkbox probe | bench [n] |
+// later stage is compared against, (Stage 1) runs a workload in new
+// namespaces, and (Stage 3) runs a flat binary guest in a minimal
+// KVM VM. Usage: forkbox probe | bench [n] |
 // run [--detach [--id ID]] [--rootfs DIR] [--hostname NAME] [--memory-mb N] [--pids-max N] [--cpu-percent N] [--keep-caps] [--no-seccomp] -- cmd [args...] |
 // bench-container [n] | ps | pause ID | resume ID |
 // checkpoint ID [--out DIR] [--leave-paused] | restore DIR [--id ID] |
-// kill ID | bench-pause [n]
+// kill ID | bench-pause [n] | vm run IMAGE
 package main
 
 import (
@@ -17,11 +18,12 @@ import (
 	"github.com/Jsackitey1/forkbox/internal/bench"
 	"github.com/Jsackitey1/forkbox/internal/container"
 	"github.com/Jsackitey1/forkbox/internal/hostprobe"
+	"github.com/Jsackitey1/forkbox/internal/kvm"
 )
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: forkbox probe | bench [n] | run [--detach [--id ID]] [run flags] -- cmd [args...] | bench-container [n] | ps | pause ID | resume ID | checkpoint ID [--out DIR] [--leave-paused] | restore DIR [--id ID] | kill ID | bench-pause [n]")
+		fmt.Fprintln(os.Stderr, "usage: forkbox probe | bench [n] | run [--detach [--id ID]] [run flags] -- cmd [args...] | bench-container [n] | ps | pause ID | resume ID | checkpoint ID [--out DIR] [--leave-paused] | restore DIR [--id ID] | kill ID | bench-pause [n] | vm run IMAGE")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -215,6 +217,25 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+	case "vm":
+		// Stage 3: run a flat binary guest in a minimal KVM VM.
+		// Serial output goes to stdout; the stopping exit is
+		// reported on stderr so guest output stays clean.
+		if len(os.Args) != 4 || os.Args[2] != "run" {
+			fmt.Fprintln(os.Stderr, "usage: forkbox vm run IMAGE")
+			os.Exit(2)
+		}
+		image, err := os.ReadFile(os.Args[3])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "vm:", err)
+			os.Exit(1)
+		}
+		exit, err := kvm.RunImage(image, os.Stdout)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "vm:", err)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "vm: guest stopped: %s\n", exit.Reason)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", os.Args[1])
 		os.Exit(2)

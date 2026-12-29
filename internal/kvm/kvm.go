@@ -297,39 +297,56 @@ func (v *VCPU) setSRegs(s sregs) error {
 	return err
 }
 
+// applyRealMode configures sregs and regs for 16-bit real mode at
+// entryPhys: CS base = entryPhys, RIP = 0, data segments flat over the
+// first 64 KiB, interrupts off, and stack at the top of the code
+// segment (as a writable data segment, which x86/VMX requires for SS).
+func applyRealMode(entryPhys uint64, s sregs, r regs) (sregs, regs, error) {
+	if entryPhys%16 != 0 {
+		return s, r, fmt.Errorf("entry address %#x is not paragraph aligned", entryPhys)
+	}
+	if entryPhys > 0xFFFF0 {
+		return s, r, fmt.Errorf("entry address %#x exceeds 16-bit real-mode segment range", entryPhys)
+	}
+	// Segment types: 0xB = code, execute/read, accessed;
+	// 0x3 = data, read/write, accessed. S=1 (code/data), present.
+	code := segment{Base: entryPhys, Limit: 0xFFFF,
+		Selector: uint16(entryPhys >> 4), Type: 0xB, Present: 1, S: 1}
+	stack := segment{Base: entryPhys, Limit: 0xFFFF,
+		Selector: uint16(entryPhys >> 4), Type: 0x3, Present: 1, S: 1}
+	data := segment{Base: 0, Limit: 0xFFFF, Selector: 0,
+		Type: 0x3, Present: 1, S: 1}
+	s.CS = code
+	s.DS, s.ES, s.FS, s.GS = data, data, data, data
+	s.SS = stack // shares base with CS; must be a writable data segment for VMX
+	s.CR0 &^= 1  // PE off: real mode
+	r.RIP = 0
+	r.RSP = 0xFFFE
+	r.RFLAGS = 0x2 // reserved bit set, IF clear
+	return s, r, nil
+}
+
 // SetupRealMode points the vCPU at entryPhys in 16-bit real mode:
 // CS base = entryPhys, RIP = 0, data/stack segments flat over the
 // first 64 KiB, interrupts off, stack at the top of the code segment.
 // entryPhys must be paragraph aligned (a multiple of 16) so it can be
 // a segment base; LoadAddr is.
 func (v *VCPU) SetupRealMode(entryPhys uint64) error {
-	if entryPhys%16 != 0 {
-		return fmt.Errorf("entry address %#x is not paragraph aligned", entryPhys)
-	}
 	s, err := v.getSRegs()
 	if err != nil {
 		return fmt.Errorf("KVM_GET_SREGS: %w", err)
-	}
-	// Segment types: 0xB = code, execute/read, accessed;
-	// 0x3 = data, read/write, accessed. S=1 (code/data), present.
-	code := segment{Base: entryPhys, Limit: 0xFFFF,
-		Selector: uint16(entryPhys >> 4), Type: 0xB, Present: 1, S: 1}
-	data := segment{Base: 0, Limit: 0xFFFF, Selector: 0,
-		Type: 0x3, Present: 1, S: 1}
-	s.CS = code
-	s.DS, s.ES, s.FS, s.GS = data, data, data, data
-	s.SS = code // stack shares the code segment; RSP set below
-	s.CR0 &^= 1 // PE off: real mode
-	if err := v.setSRegs(s); err != nil {
-		return fmt.Errorf("KVM_SET_SREGS: %w", err)
 	}
 	r, err := v.getRegs()
 	if err != nil {
 		return fmt.Errorf("KVM_GET_REGS: %w", err)
 	}
-	r.RIP = 0
-	r.RSP = 0xFFFE
-	r.RFLAGS = 0x2 // reserved bit set, IF clear
+	s, r, err = applyRealMode(entryPhys, s, r)
+	if err != nil {
+		return err
+	}
+	if err := v.setSRegs(s); err != nil {
+		return fmt.Errorf("KVM_SET_SREGS: %w", err)
+	}
 	if err := v.setRegs(r); err != nil {
 		return fmt.Errorf("KVM_SET_REGS: %w", err)
 	}

@@ -230,3 +230,31 @@ func TestSerialHandle(t *testing.T) {
 		t.Error("non-IO exit accepted")
 	}
 }
+
+func TestApplyRealMode(t *testing.T) {
+	s, r, err := applyRealMode(LoadAddr, sregs{CR0: 1}, regs{RIP: 0x1234})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.CS.Base != LoadAddr || s.CS.Selector != 0x1000 || s.CS.Type != 0xB {
+		t.Errorf("unexpected CS: %+v", s.CS)
+	}
+	if s.SS.Base != LoadAddr || s.SS.Selector != 0x1000 || s.SS.Type != 0x3 {
+		t.Errorf("unexpected SS (must be writable data segment): %+v", s.SS)
+	}
+	if s.DS.Type != 0x3 || s.DS.Base != 0 {
+		t.Errorf("unexpected DS: %+v", s.DS)
+	}
+	if s.CR0&1 != 0 {
+		t.Errorf("CR0.PE still set: %#x", s.CR0)
+	}
+	if r.RIP != 0 || r.RSP != 0xFFFE || r.RFLAGS != 0x2 {
+		t.Errorf("unexpected regs: %+v", r)
+	}
+	if _, _, err := applyRealMode(0x10001, sregs{}, regs{}); err == nil {
+		t.Error("unaligned entry accepted")
+	}
+	if _, _, err := applyRealMode(0x100000, sregs{}, regs{}); err == nil {
+		t.Error("entry above 16-bit real-mode range accepted")
+	}
+}

@@ -23,7 +23,7 @@ DOCKER_RUN = docker run --rm --privileged --cgroupns=private \
 	-w /workspace \
 	$(IMAGE)
 
-.PHONY: help dev-build shell build build-agent vet test probe bench bench-container bench-pause demo-stage1 demo-stage2 demo-stage6 clean
+.PHONY: help dev-build shell build build-agent vet test probe bench bench-container bench-pause demo-stage1 demo-stage2 demo-stage6 eval clean
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -99,6 +99,9 @@ demo-stage2: build ## Run Stage 2 detached lifecycle demo (start, pause, checkpo
 
 demo-stage6: build ## Run Stage 6 agent sandbox demo (warm pool, egress proxy, idle hibernate, fork)
 	$(DOCKER_RUN) ./forkbox demo-stage6
+
+eval: build ## Run Stage 7 evaluation suite (CSVs, SVG charts, docs/evaluation.md)
+	$(DOCKER_RUN) ./forkbox eval --out bench/results/docker-$(HOST_ARCH) --charts docs/charts --report docs/evaluation.md
 
 clean: ## Remove built binaries and local checkpoint dirs
 	rm -rf forkbox forkbox-agent forkbox-checkpoint-*

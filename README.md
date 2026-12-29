@@ -105,13 +105,14 @@ make demo-stage6
 
 Build the static Linux `x86_64` guest agent binary (`cmd/forkbox-agent`) for inclusion in your guest initramfs with `make build-agent`. Without `/dev/kvm`, `forkbox vm run` and `forkbox vm boot` exit cleanly with code `1`.
 
-### Benchmarks
+### Benchmarks & Evaluation
 
 All benchmark subcommands output CSV with `min_us`, `p50_us`, `p95_us`, `max_us`, and `mean_us` (default `n=50`):
 
 - `forkbox bench [n]` — baseline fork+exec of `/bin/true`
 - `forkbox bench-container [n]` — container cold start of `/bin/true`
 - `forkbox bench-pause [n]` — pause and resume latency on a sleeping container
+- `make eval` (`forkbox eval`) — full Stage 7 suite generating CSVs, SVG charts (`docs/charts/`), and [docs/evaluation.md](docs/evaluation.md)
 
 ## License
 

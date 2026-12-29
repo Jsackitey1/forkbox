@@ -1,0 +1,281 @@
+{
+  "host": {
+    "timestamp": "2026-12-29T02:18:50Z",
+    "os": "linux",
+    "arch": "arm64",
+    "kernel": "7.0.14-linuxkit",
+    "cpus": 8,
+    "kvm_device": false,
+    "kvm_access": false,
+    "virt_flags": false,
+    "cgroup_v2": true,
+    "stage_ready": "container stage only: no usable /dev/kvm",
+    "environment": "docker-desktop-linuxkit (no KVM; not bare metal)"
+  },
+  "latencies": [
+    {
+      "Operation": "exec-true",
+      "N": 25,
+      "Min": 157708,
+      "P50": 201167,
+      "P95": 240542,
+      "P99": 855500,
+      "Max": 855500,
+      "Mean": 223141
+    },
+    {
+      "Operation": "container-cold-start",
+      "N": 20,
+      "Min": 3555167,
+      "P50": 3974667,
+      "P95": 5165750,
+      "P99": 10409834,
+      "Max": 10409834,
+      "Mean": 4372470
+    },
+    {
+      "Operation": "container-pause",
+      "N": 20,
+      "Min": 70541,
+      "P50": 5671375,
+      "P95": 6150291,
+      "P99": 6174458,
+      "Max": 6174458,
+      "Mean": 4943424
+    },
+    {
+      "Operation": "container-resume",
+      "N": 20,
+      "Min": 63916,
+      "P50": 82083,
+      "P95": 125000,
+      "P99": 126750,
+      "Max": 126750,
+      "Mean": 88456
+    },
+    {
+      "Operation": "syscall-1k-getpid",
+      "N": 25,
+      "Min": 182667,
+      "P50": 199292,
+      "P95": 203750,
+      "P99": 205500,
+      "Max": 205500,
+      "Mean": 194030
+    },
+    {
+      "Operation": "io-open-read-write-4k",
+      "N": 25,
+      "Min": 14542,
+      "P50": 15000,
+      "P95": 26208,
+      "P99": 30833,
+      "Max": 30833,
+      "Mean": 16868
+    },
+    {
+      "Operation": "fs-100-stat",
+      "N": 25,
+      "Min": 75875,
+      "P50": 96167,
+      "P95": 113541,
+      "P99": 114292,
+      "Max": 114292,
+      "Mean": 95163
+    },
+    {
+      "Operation": "sandbox-exec-true",
+      "N": 20,
+      "Min": 250000,
+      "P50": 271084,
+      "P95": 313750,
+      "P99": 321291,
+      "Max": 321291,
+      "Mean": 276200
+    }
+  ],
+  "fork_scaling": [
+    {
+      "count": 1,
+      "total_ms": 0.534,
+      "per_fork_ms": 0.534,
+      "avg_rss_kb": 12576,
+      "avg_pss_kb": 12078,
+      "avg_shared_kb": 992,
+      "avg_private_kb": 11584,
+      "avg_disk_bytes": 42
+    },
+    {
+      "count": 8,
+      "total_ms": 1.868,
+      "per_fork_ms": 0.2335,
+      "avg_rss_kb": 15206,
+      "avg_pss_kb": 14708,
+      "avg_shared_kb": 992,
+      "avg_private_kb": 14214,
+      "avg_disk_bytes": 42
+    },
+    {
+      "count": 32,
+      "total_ms": 4.987,
+      "per_fork_ms": 0.15584375,
+      "avg_rss_kb": 15282,
+      "avg_pss_kb": 14784,
+      "avg_shared_kb": 992,
+      "avg_private_kb": 14290,
+      "avg_disk_bytes": 42
+    },
+    {
+      "count": 64,
+      "total_ms": 9.225,
+      "per_fork_ms": 0.144140625,
+      "avg_rss_kb": 15621,
+      "avg_pss_kb": 15123,
+      "avg_shared_kb": 992,
+      "avg_private_kb": 14629,
+      "avg_disk_bytes": 42
+    }
+  ],
+  "idle_costs": [
+    {
+      "state": "running",
+      "rss_kb": 12568,
+      "pss_kb": 12070,
+      "private_kb": 11576,
+      "wake_us": 0,
+      "notes": "active sandbox ready for immediate exec"
+    },
+    {
+      "state": "paused",
+      "rss_kb": 12568,
+      "pss_kb": 12070,
+      "private_kb": 11576,
+      "wake_us": 0,
+      "notes": "pause took 0us; RAM retained"
+    },
+    {
+      "state": "hibernated",
+      "rss_kb": 0,
+      "pss_kb": 0,
+      "private_kb": 0,
+      "wake_us": 302,
+      "notes": "hibernate (snapshot+kill) took 176us; 0 host process RAM"
+    }
+  ],
+  "throughput": [
+    {
+      "operation": "seq-write-sync",
+      "bytes": 8388608,
+      "duration_ms": 18.454,
+      "mib_per_sec": 433.49078260421
+    },
+    {
+      "operation": "seq-read",
+      "bytes": 8388608,
+      "duration_ms": 0.677,
+      "mib_per_sec": 11804.493970854704
+    }
+  ],
+  "security": {
+    "emulated_devices": [
+      "COM1 16550A UART (serial console, 0x3F8-0x3FF)",
+      "virtio-rng (MMIO, host crypto/rand entropy)",
+      "virtio-blk (MMIO, file / CoW overlay storage)",
+      "virtio-vsock (MMIO, host control + egress proxy)"
+    ],
+    "device_count": 4,
+    "guest_nic": false,
+    "external_deps": 0,
+    "seccomp_note": "x86_64 BPF filter skipped on arm64 host (--no-seccomp)",
+    "trusted_path_loc": [
+      {
+        "package": "internal/kvm",
+        "files": 7,
+        "code_loc": 2096
+      },
+      {
+        "package": "internal/virtio",
+        "files": 7,
+        "code_loc": 1497
+      },
+      {
+        "package": "internal/proxy",
+        "files": 1,
+        "code_loc": 347
+      },
+      {
+        "package": "internal/agent",
+        "files": 1,
+        "code_loc": 274
+      },
+      {
+        "package": "internal/container",
+        "files": 5,
+        "code_loc": 939
+      },
+      {
+        "package": "internal/sandbox",
+        "files": 2,
+        "code_loc": 992
+      },
+      {
+        "package": "cmd/forkbox",
+        "files": 1,
+        "code_loc": 1204
+      },
+      {
+        "package": "cmd/forkbox-agent",
+        "files": 1,
+        "code_loc": 123
+      }
+    ],
+    "total_trusted_loc": 7472,
+    "escape_checks": [
+      {
+        "name": "egress-block-cloud-metadata",
+        "passed": true,
+        "detail": "http://169.254.169.254 blocked with 403 even if allowlisted"
+      },
+      {
+        "name": "egress-block-unlisted-host",
+        "passed": true,
+        "detail": "unlisted domain blocked with 403"
+      },
+      {
+        "name": "egress-host-credential-injection",
+        "passed": true,
+        "detail": "host secret injected on allowed target; forged guest Authorization overwritten"
+      },
+      {
+        "name": "memory-map-private-isolation",
+        "passed": true,
+        "detail": "fork A write to page 0 did not mutate fork B or snapshot file"
+      },
+      {
+        "name": "disk-cow-base-integrity",
+        "passed": true,
+        "detail": "per-fork sector write isolated to overlay; shared read-only base unchanged"
+      }
+    ]
+  },
+  "runtimes": [
+    {
+      "name": "runc",
+      "binary": "runc",
+      "available": false,
+      "notes": "not installed on this host"
+    },
+    {
+      "name": "gVisor (runsc)",
+      "binary": "runsc",
+      "available": false,
+      "notes": "not installed on this host"
+    },
+    {
+      "name": "Firecracker",
+      "binary": "firecracker",
+      "available": false,
+      "notes": "not installed on this host"
+    }
+  ]
+}

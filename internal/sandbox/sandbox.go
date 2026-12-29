@@ -330,11 +330,11 @@ func (m *Manager) Exec(ctx context.Context, id, cmd string, args ...string) (age
 	}
 
 	resp, err := inst.Exec(execCtx, cmd, args...)
-	if err != nil && errors.Is(execCtx.Err(), context.DeadlineExceeded) {
+	if err != nil && (errors.Is(execCtx.Err(), context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)) {
 		if m.cfg.KillOnTimeout {
 			_ = m.Kill(id)
 		}
-		return agent.Response{}, fmt.Errorf("sandbox %s exec timed out: %w", id, execCtx.Err())
+		return agent.Response{}, fmt.Errorf("sandbox %s exec timed out: %w", id, context.DeadlineExceeded)
 	}
 	return resp, err
 }

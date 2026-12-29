@@ -25,6 +25,7 @@ type Summary struct {
 	Min       time.Duration
 	P50       time.Duration
 	P95       time.Duration
+	P99       time.Duration
 	Max       time.Duration
 	Mean      time.Duration
 }
@@ -75,6 +76,7 @@ func Summarize(samples []Sample) (Summary, error) {
 		Min:       ds[0],
 		P50:       rank(0.50),
 		P95:       rank(0.95),
+		P99:       rank(0.99),
 		Max:       ds[len(ds)-1],
 		Mean:      total / time.Duration(len(ds)),
 	}, nil

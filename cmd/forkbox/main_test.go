@@ -105,4 +105,12 @@ func TestParseStage5VMFlags(t *testing.T) {
 	if err != nil || px.Listen != "127.0.0.1:9090" || len(px.Allow) != 2 || len(px.Inject) != 1 || px.MaxBytes != 1048576 {
 		t.Fatalf("parseProxyOpts: %+v err=%v", px, err)
 	}
+
+	ev, err := parseEvalOpts([]string{"--out", "/tmp/out", "--charts", "/tmp/c", "--report", "/tmp/r.md", "--iterations", "10", "--scales", "1,8,32,64"})
+	if err != nil || ev.OutDir != "/tmp/out" || ev.Iterations != 10 || len(ev.ForkScales) != 4 || ev.ForkScales[3] != 64 {
+		t.Fatalf("parseEvalOpts: %+v err=%v", ev, err)
+	}
+	if _, err := parseEvalOpts([]string{"--scales", "0"}); err == nil {
+		t.Error("expected error for invalid scale 0")
+	}
 }

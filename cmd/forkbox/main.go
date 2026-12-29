@@ -29,6 +29,7 @@ import (
 	"github.com/Jsackitey1/forkbox/internal/agent"
 	"github.com/Jsackitey1/forkbox/internal/bench"
 	"github.com/Jsackitey1/forkbox/internal/container"
+	"github.com/Jsackitey1/forkbox/internal/eval"
 	"github.com/Jsackitey1/forkbox/internal/hostprobe"
 	"github.com/Jsackitey1/forkbox/internal/kvm"
 	"github.com/Jsackitey1/forkbox/internal/proxy"
@@ -588,6 +589,35 @@ func main() {
 			fmt.Fprintln(os.Stderr, "demo-stage6:", err)
 			os.Exit(1)
 		}
+	case "eval":
+		cfg, err := parseEvalOpts(os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		res, err := eval.RunSuite(cfg)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "eval:", err)
+			os.Exit(1)
+		}
+		passed := 0
+		for _, c := range res.Security.EscapeChecks {
+			if c.Passed {
+				passed++
+			}
+		}
+		fmt.Printf("eval complete host=%s/%s env=%q latencies=%d fork_scales=%d escape_checks=%d/%d trusted_loc=%d\n",
+			res.Host.OS, res.Host.Arch, res.Host.Environment, len(res.Latencies), len(res.ForkScaling),
+			passed, len(res.Security.EscapeChecks), res.Security.TotalTrustedLOC)
+		if cfg.OutDir != "" {
+			fmt.Printf("  csvs=%s\n", cfg.OutDir)
+		}
+		if cfg.ChartsDir != "" {
+			fmt.Printf("  charts=%s\n", cfg.ChartsDir)
+		}
+		if cfg.ReportPath != "" {
+			fmt.Printf("  report=%s\n", cfg.ReportPath)
+		}
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", os.Args[1])
 		os.Exit(2)
@@ -1007,6 +1037,64 @@ func splitCSV(s string) []string {
 		}
 	}
 	return out
+}
+
+func parseEvalOpts(args []string) (eval.Config, error) {
+	cfg := eval.Config{
+		RepoRoot:   ".",
+		OutDir:     "bench/results/latest",
+		ChartsDir:  "docs/charts",
+		ReportPath: "docs/evaluation.md",
+		Iterations: 30,
+		ForkScales: []int{1, 8, 32},
+	}
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--out":
+			if i+1 >= len(args) {
+				return cfg, fmt.Errorf("eval: --out needs a directory")
+			}
+			cfg.OutDir, i = args[i+1], i+1
+		case "--charts":
+			if i+1 >= len(args) {
+				return cfg, fmt.Errorf("eval: --charts needs a directory")
+			}
+			cfg.ChartsDir, i = args[i+1], i+1
+		case "--report":
+			if i+1 >= len(args) {
+				return cfg, fmt.Errorf("eval: --report needs a file path")
+			}
+			cfg.ReportPath, i = args[i+1], i+1
+		case "--iterations":
+			if i+1 >= len(args) {
+				return cfg, fmt.Errorf("eval: --iterations needs a number")
+			}
+			v, err := strconv.Atoi(args[i+1])
+			if err != nil || v <= 0 {
+				return cfg, fmt.Errorf("eval: --iterations must be positive")
+			}
+			cfg.Iterations, i = v, i+1
+		case "--scales":
+			if i+1 >= len(args) {
+				return cfg, fmt.Errorf("eval: --scales needs comma-separated counts (e.g. 1,8,32,64)")
+			}
+			var scales []int
+			for _, part := range splitCSV(args[i+1]) {
+				v, err := strconv.Atoi(part)
+				if err != nil || v <= 0 {
+					return cfg, fmt.Errorf("eval: invalid scale %q", part)
+				}
+				scales = append(scales, v)
+			}
+			if len(scales) == 0 {
+				return cfg, fmt.Errorf("eval: --scales cannot be empty")
+			}
+			cfg.ForkScales, i = scales, i+1
+		default:
+			return cfg, fmt.Errorf("eval: unknown flag %q", args[i])
+		}
+	}
+	return cfg, nil
 }
 
 // runStage6Demo exercises the full Stage 6 exit demo: warm pool checkout,

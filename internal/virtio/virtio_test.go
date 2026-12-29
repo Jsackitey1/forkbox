@@ -389,3 +389,102 @@ func TestQueueCycleProtection(t *testing.T) {
 		t.Errorf("expected cycle error, got %v", err)
 	}
 }
+
+func TestVirtioVsockGuestInitiatedListen(t *testing.T) {
+	mem := make([]byte, 256<<10)
+	irqCh := make(chan uint32, 16)
+	vs := NewVsock(3)
+	tr := NewMMIOTransport(DefaultMMIOBase, 5, vs, mem, func(irq uint32) {
+		select {
+		case irqCh <- irq:
+		default:
+		}
+	})
+	vs.Transport = tr
+
+	rxRing := setupTestRing(mem, tr, vsockQueueRX, 16, 0x1000)
+	txRing := setupTestRing(mem, tr, vsockQueueTX, 16, 0x5000)
+
+	// Guest pre-posts RX buffers.
+	for i := uint16(0); i < 4; i++ {
+		rxRing.putDesc(i, 0x10000+uint64(i)*4096, 4096, DescFWrite, 0)
+		rxRing.pushAvail(i)
+	}
+
+	// Host listens on port 5001 (egress proxy port) and echoes back uppercased bytes.
+	handlerDone := make(chan struct{})
+	vs.ListenHost(5001, func(c *VsockConn) {
+		defer close(handlerDone)
+		defer c.Close()
+		buf := make([]byte, 64)
+		n, err := c.Read(buf)
+		if err != nil {
+			return
+		}
+		_, _ = c.Write([]byte(strings.ToUpper(string(buf[:n]))))
+	})
+
+	guestSend := func(hdr VsockHeader, payload []byte) {
+		t.Helper()
+		hdr.Len = uint32(len(payload))
+		hb := hdr.Marshal()
+		txBuf := uint64(0x20000)
+		copy(mem[txBuf:], hb[:])
+		copy(mem[txBuf+VsockHdrSize:], payload)
+		txRing.putDesc(0, txBuf, uint32(VsockHdrSize+len(payload)), 0, 0)
+		txRing.pushAvail(0)
+		if _, _, ok := txRing.popUsed(); !ok {
+			t.Fatal("TX packet not consumed")
+		}
+	}
+
+	// Guest initiates connection to (CID=2, Port=5001).
+	guestSend(VsockHeader{
+		SrcCID: 3, DstCID: VsockHostCID, SrcPort: 40000, DstPort: 5001,
+		Type: VsockTypeStream, Op: VsockOpRequest, BufAlloc: 65536,
+	}, nil)
+
+	head, written, ok := rxRing.popUsed()
+	if !ok {
+		t.Fatal("expected RESPONSE on guest RX ring")
+	}
+	respHdr, err := UnmarshalVsockHeader(mem[0x10000+uint64(head)*4096 : 0x10000+uint64(head)*4096+uint64(written)])
+	if err != nil || respHdr.Op != VsockOpResponse || respHdr.SrcPort != 5001 || respHdr.DstPort != 40000 {
+		t.Fatalf("unexpected RESPONSE: %+v err=%v", respHdr, err)
+	}
+
+	// Guest sends "hello" and waits for host handler to finish writing "HELLO" + closing.
+	guestSend(VsockHeader{
+		SrcCID: 3, DstCID: VsockHostCID, SrcPort: 40000, DstPort: 5001,
+		Type: VsockTypeStream, Op: VsockOpRW, BufAlloc: 65536,
+	}, []byte("hello"))
+
+	select {
+	case <-handlerDone:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for host vsock handler")
+	}
+	_ = irqCh
+
+	foundEcho := false
+	for {
+		h, w, ok := rxRing.popUsed()
+		if !ok {
+			break
+		}
+		frame := mem[0x10000+uint64(h)*4096 : 0x10000+uint64(h)*4096+uint64(w)]
+		hdr, err := UnmarshalVsockHeader(frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hdr.Op == VsockOpRW {
+			if got := string(frame[VsockHdrSize:]); got != "HELLO" {
+				t.Fatalf("echo payload = %q, want HELLO", got)
+			}
+			foundEcho = true
+		}
+	}
+	if !foundEcho {
+		t.Fatal("did not find host echo RW packet in guest RX ring")
+	}
+}

@@ -113,6 +113,7 @@ type Vsock struct {
 	nextHostPort uint32
 	pendingRX    []vsockPacket
 	conns        map[connKey]*VsockConn
+	listeners    map[uint32]func(*VsockConn) // hostPort -> handler for guest-initiated streams
 }
 
 // NewVsock creates a virtio-vsock device for guestCID (defaults to DefaultGuestCID).
@@ -124,7 +125,21 @@ func NewVsock(guestCID uint64) *Vsock {
 		GuestCID:     guestCID,
 		nextHostPort: 10000,
 		conns:        make(map[connKey]*VsockConn),
+		listeners:    make(map[uint32]func(*VsockConn)),
 	}
+}
+
+// ListenHost registers a host-side handler for guest-initiated AF_VSOCK
+// connections targeting (VsockHostCID, hostPort) — e.g. the Stage 6
+// host egress proxy on port 5001.
+func (v *Vsock) ListenHost(hostPort uint32, handler func(*VsockConn)) {
+	v.mu.Lock()
+	if handler == nil {
+		delete(v.listeners, hostPort)
+	} else {
+		v.listeners[hostPort] = handler
+	}
+	v.mu.Unlock()
 }
 
 func (v *Vsock) DeviceID() uint32          { return DeviceIDVsock }
@@ -198,8 +213,37 @@ func (v *Vsock) processGuestPacket(hdr VsockHeader, payload []byte) {
 	v.mu.Lock()
 	conn := v.conns[key]
 	if conn == nil {
-		// Reject unsolicited guest streams (host is the dialer in Stage 4).
 		if hdr.Op == VsockOpRequest {
+			if handler := v.listeners[hdr.DstPort]; handler != nil {
+				ch := make(chan struct{})
+				close(ch)
+				conn = &VsockConn{
+					vsock:        v,
+					key:          key,
+					connectCh:    ch,
+					connected:    true,
+					peerBufAlloc: hdr.BufAlloc,
+					peerFwdCnt:   hdr.FwdCnt,
+				}
+				conn.readCond = sync.NewCond(&v.mu)
+				v.conns[key] = conn
+				v.enqueueRXLocked(vsockPacket{
+					hdr: VsockHeader{
+						SrcCID:   VsockHostCID,
+						DstCID:   v.GuestCID,
+						SrcPort:  hdr.DstPort,
+						DstPort:  hdr.SrcPort,
+						Type:     VsockTypeStream,
+						Op:       VsockOpResponse,
+						BufAlloc: vsockBufAlloc,
+						FwdCnt:   0,
+					},
+				})
+				v.mu.Unlock()
+				v.flushRXIfAttached()
+				go handler(conn)
+				return
+			}
 			v.enqueueRXLocked(vsockPacket{
 				hdr: VsockHeader{
 					SrcCID:  VsockHostCID,

@@ -97,6 +97,10 @@ Run a flat 16-bit real-mode binary guest or boot a 64-bit Linux `bzImage` with `
 ./forkbox vm fork ./vm-snap --count 16 --dir /tmp/forkbox-forks
 ./forkbox vm reseed --socket /tmp/forkbox-forks/fork-0.sock --hostname fork-0 --sync-clock
 ./forkbox vm mem <pid1> <pid2> ...
+
+# Host-side egress proxy with allowlist and host-injected credentials
+./forkbox proxy --listen 127.0.0.1:8080 --allow api.example.com --inject api.example.com:Authorization:"Bearer secret"
+make demo-stage6
 ```
 
 Build the static Linux `x86_64` guest agent binary (`cmd/forkbox-agent`) for inclusion in your guest initramfs with `make build-agent`. Without `/dev/kvm`, `forkbox vm run` and `forkbox vm boot` exit cleanly with code `1`.

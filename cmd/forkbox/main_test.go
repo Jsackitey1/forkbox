@@ -95,4 +95,14 @@ func TestParseStage5VMFlags(t *testing.T) {
 	if err != nil || rs.Socket != "/tmp/f0.sock" || rs.Hostname != "fork-0" || !rs.SyncClock {
 		t.Fatalf("parseVMReseed: %+v err=%v", rs, err)
 	}
+
+	px, err := parseProxyOpts([]string{
+		"--listen", "127.0.0.1:9090",
+		"--allow", "api.openai.com,*.github.com",
+		"--inject", "api.openai.com:Authorization:Bearer sk-test",
+		"--max-bytes", "1048576",
+	})
+	if err != nil || px.Listen != "127.0.0.1:9090" || len(px.Allow) != 2 || len(px.Inject) != 1 || px.MaxBytes != 1048576 {
+		t.Fatalf("parseProxyOpts: %+v err=%v", px, err)
+	}
 }

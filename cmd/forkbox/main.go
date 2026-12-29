@@ -9,13 +9,21 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Jsackitey1/forkbox/internal/agent"
@@ -23,6 +31,8 @@ import (
 	"github.com/Jsackitey1/forkbox/internal/container"
 	"github.com/Jsackitey1/forkbox/internal/hostprobe"
 	"github.com/Jsackitey1/forkbox/internal/kvm"
+	"github.com/Jsackitey1/forkbox/internal/proxy"
+	"github.com/Jsackitey1/forkbox/internal/sandbox"
 )
 
 func main() {
@@ -265,6 +275,14 @@ func main() {
 					os.Exit(1)
 				}
 			}
+			var egressProxy *proxy.Proxy
+			if len(opts.EgressAllow) > 0 || len(opts.EgressInject) > 0 {
+				egressProxy = proxy.New(proxy.Policy{
+					AllowedHosts: opts.EgressAllow,
+					Credentials:  opts.EgressInject,
+				})
+				defer egressProxy.Close()
+			}
 			exit, err := kvm.BootLinux(kvm.LinuxConfig{
 				Kernel:       kernel,
 				Initrd:       initrd,
@@ -274,6 +292,7 @@ func main() {
 				DiskReadOnly: opts.DiskReadOnly,
 				VsockSocket:  opts.VsockSocket,
 				CtlSocket:    opts.CtlSocket,
+				EgressProxy:  egressProxy,
 				GuestCID:     opts.GuestCID,
 				Out:          os.Stdout,
 				In:           os.Stdin,
@@ -318,10 +337,19 @@ func main() {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(2)
 			}
+			var egressProxy *proxy.Proxy
+			if len(opts.EgressAllow) > 0 || len(opts.EgressInject) > 0 {
+				egressProxy = proxy.New(proxy.Policy{
+					AllowedHosts: opts.EgressAllow,
+					Credentials:  opts.EgressInject,
+				})
+				defer egressProxy.Close()
+			}
 			exit, err := kvm.RestoreVM(kvm.RestoreConfig{
 				SnapshotDir: opts.SnapshotDir,
 				VsockSocket: opts.VsockSocket,
 				CtlSocket:   opts.CtlSocket,
+				EgressProxy: egressProxy,
 				GuestCID:    opts.GuestCID,
 				DiskBase:    opts.DiskBase,
 				DiskOverlay: opts.DiskOverlay,
@@ -521,8 +549,44 @@ func main() {
 			}
 			fmt.Printf("pulled=%s bytes=%d\n", rest[1], len(data))
 		default:
-			fmt.Fprintln(os.Stderr, "usage: forkbox vm run IMAGE | vm boot --kernel BZIMAGE [--initrd FILE] [--disk FILE] [--disk-ro] [--vsock-sock PATH] [--cmdline STR] [--memory-mb N] | vm exec --socket PATH -- CMD [ARGS...] | vm health --socket PATH | vm push --socket PATH LOCAL REMOTE | vm pull --socket PATH REMOTE LOCAL")
+			fmt.Fprintln(os.Stderr, "usage: forkbox vm run IMAGE | vm boot ... | vm restore ... | vm snapshot ... | vm fork ... | vm exec ... | vm health ... | vm push ... | vm pull ... | vm reseed ... | vm mem ...")
 			os.Exit(2)
+		}
+	case "proxy":
+		opts, err := parseProxyOpts(os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		p := proxy.New(proxy.Policy{
+			AllowedHosts:   opts.Allow,
+			Credentials:    opts.Inject,
+			MaxEgressBytes: opts.MaxBytes,
+		})
+		var stop func() error
+		var bound string
+		if strings.HasPrefix(opts.Listen, "/") || strings.HasPrefix(opts.Listen, "./") {
+			stop, err = p.ServeUnix(opts.Listen)
+			bound = "unix://" + opts.Listen
+		} else {
+			bound, stop, err = p.ServeTCP(opts.Listen)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "proxy:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("proxy listening=%s allowed=%v credentials=%d\n", bound, opts.Allow, len(opts.Inject))
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+		<-sigCh
+		st := p.Stats()
+		_ = stop()
+		fmt.Printf("proxy stopped allowed=%d blocked=%d sent=%d recv=%d\n",
+			st.RequestsAllowed, st.RequestsBlocked, st.BytesSent, st.BytesReceived)
+	case "demo-stage6":
+		if err := runStage6Demo(); err != nil {
+			fmt.Fprintln(os.Stderr, "demo-stage6:", err)
+			os.Exit(1)
 		}
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", os.Args[1])
@@ -593,6 +657,8 @@ type vmBootOpts struct {
 	DiskReadOnly bool
 	VsockSocket  string
 	CtlSocket    string
+	EgressAllow  []string
+	EgressInject []proxy.CredentialRule
 	GuestCID     uint64
 	Cmdline      string
 	MemoryMB     int
@@ -632,6 +698,22 @@ func parseVMBoot(args []string) (vmBootOpts, error) {
 				return opts, fmt.Errorf("vm boot: --ctl-sock needs a socket path")
 			}
 			opts.CtlSocket, i = args[i+1], i+1
+		case "--egress-allow":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm boot: --egress-allow needs comma-separated hosts")
+			}
+			opts.EgressAllow = append(opts.EgressAllow, splitCSV(args[i+1])...)
+			i++
+		case "--egress-inject":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm boot: --egress-inject needs host:Header:Value")
+			}
+			rule, err := proxy.ParseCredentialFlag(args[i+1])
+			if err != nil {
+				return opts, fmt.Errorf("vm boot: %w", err)
+			}
+			opts.EgressInject = append(opts.EgressInject, rule)
+			i++
 		case "--cid":
 			if i+1 >= len(args) {
 				return opts, fmt.Errorf("vm boot: --cid needs a number")
@@ -717,17 +799,19 @@ func parseVMSnapshot(args []string) (vmSnapshotOpts, error) {
 }
 
 type vmRestoreOpts struct {
-	SnapshotDir string
-	VsockSocket string
-	CtlSocket   string
-	GuestCID    uint64
-	DiskBase    string
-	DiskOverlay string
+	SnapshotDir  string
+	VsockSocket  string
+	CtlSocket    string
+	EgressAllow  []string
+	EgressInject []proxy.CredentialRule
+	GuestCID     uint64
+	DiskBase     string
+	DiskOverlay  string
 }
 
 func parseVMRestore(args []string) (vmRestoreOpts, error) {
 	if len(args) < 1 {
-		return vmRestoreOpts{}, fmt.Errorf("usage: forkbox vm restore SNAPSHOT_DIR [--vsock-sock PATH] [--ctl-sock PATH] [--cid N] [--disk-base PATH] [--disk-overlay PATH]")
+		return vmRestoreOpts{}, fmt.Errorf("usage: forkbox vm restore SNAPSHOT_DIR [--vsock-sock PATH] [--ctl-sock PATH] [--cid N] [--disk-base PATH] [--disk-overlay PATH] [--egress-allow HOSTS] [--egress-inject HOST:HDR:VAL]")
 	}
 	opts := vmRestoreOpts{SnapshotDir: args[0]}
 	for i := 1; i < len(args); i++ {
@@ -742,6 +826,22 @@ func parseVMRestore(args []string) (vmRestoreOpts, error) {
 				return opts, fmt.Errorf("vm restore: --ctl-sock needs a path")
 			}
 			opts.CtlSocket, i = args[i+1], i+1
+		case "--egress-allow":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm restore: --egress-allow needs comma-separated hosts")
+			}
+			opts.EgressAllow = append(opts.EgressAllow, splitCSV(args[i+1])...)
+			i++
+		case "--egress-inject":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm restore: --egress-inject needs host:Header:Value")
+			}
+			rule, err := proxy.ParseCredentialFlag(args[i+1])
+			if err != nil {
+				return opts, fmt.Errorf("vm restore: %w", err)
+			}
+			opts.EgressInject = append(opts.EgressInject, rule)
+			i++
 		case "--cid":
 			if i+1 >= len(args) {
 				return opts, fmt.Errorf("vm restore: --cid needs a number")
@@ -849,6 +949,168 @@ func parseVMReseed(args []string) (vmReseedOpts, error) {
 		return opts, fmt.Errorf("vm reseed: --socket is required")
 	}
 	return opts, nil
+}
+
+type proxyOpts struct {
+	Listen   string
+	Allow    []string
+	Inject   []proxy.CredentialRule
+	MaxBytes int64
+}
+
+func parseProxyOpts(args []string) (proxyOpts, error) {
+	opts := proxyOpts{Listen: "127.0.0.1:8080"}
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--listen":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("proxy: --listen needs an address or unix socket path")
+			}
+			opts.Listen, i = args[i+1], i+1
+		case "--allow":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("proxy: --allow needs comma-separated hosts")
+			}
+			opts.Allow = append(opts.Allow, splitCSV(args[i+1])...)
+			i++
+		case "--inject":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("proxy: --inject needs host:Header:Value")
+			}
+			rule, err := proxy.ParseCredentialFlag(args[i+1])
+			if err != nil {
+				return opts, fmt.Errorf("proxy: %w", err)
+			}
+			opts.Inject = append(opts.Inject, rule)
+			i++
+		case "--max-bytes":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("proxy: --max-bytes needs an integer")
+			}
+			v, err := strconv.ParseInt(args[i+1], 10, 64)
+			if err != nil || v < 0 {
+				return opts, fmt.Errorf("proxy: --max-bytes must be >= 0")
+			}
+			opts.MaxBytes, i = v, i+1
+		default:
+			return opts, fmt.Errorf("proxy: unknown flag %q", args[i])
+		}
+	}
+	return opts, nil
+}
+
+func splitCSV(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// runStage6Demo exercises the full Stage 6 exit demo: warm pool checkout,
+// untrusted exec, host-side egress allowlist + credential injection,
+// idle pause + hibernation, transparent wake, parallel fork attempts,
+// per-sandbox accounting, and destroy.
+func runStage6Demo() error {
+	// Simulated upstream API verifying that the host proxy injected the secret.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "upstream-ok auth=%q", r.Header.Get("Authorization"))
+	}))
+	defer upstream.Close()
+	upURL, _ := url.Parse(upstream.URL)
+
+	mgr, err := sandbox.NewManager(sandbox.ManagerConfig{
+		WarmPoolSize:       2,
+		ShortIdleTimeout:   50 * time.Millisecond,
+		LongIdleTimeout:    150 * time.Millisecond,
+		DefaultExecTimeout: 5 * time.Second,
+		KillOnTimeout:      true,
+		EgressPolicy: proxy.Policy{
+			AllowedHosts:  []string{upURL.Hostname()},
+			AllowLoopback: true, // local demo upstream runs on 127.0.0.1
+			Credentials: []proxy.CredentialRule{{
+				Host:   upURL.Hostname(),
+				Header: "Authorization",
+				Value:  "Bearer host-only-secret-token",
+			}},
+		},
+		Backend: &sandbox.LocalBackend{},
+	})
+	if err != nil {
+		return err
+	}
+	defer mgr.Close()
+
+	fmt.Printf("=== Stage 6 Demo: Warm pool ready (warm=%d) ===\n", mgr.WarmCount())
+	ctx := context.Background()
+	sb, err := mgr.Create(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Checked out sandbox=%s state=%s egress_proxy=http://%s\n", sb.ID, sb.State, sb.EgressAddr)
+
+	// Run workload inside the sandbox writing state to its workspace.
+	res, err := mgr.Exec(ctx, sb.ID, "/bin/sh", "-c", "echo base-attempt > state.txt && cat state.txt")
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Exec output: %s", res.Stdout)
+
+	// Demonstrate egress policy through the sandbox's host proxy:
+	// 1) Cloud metadata endpoint blocked (403)
+	// 2) Allowed upstream gets host-injected Authorization header
+	proxyURL, _ := url.Parse("http://" + sb.EgressAddr)
+	hc := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
+
+	metaResp, err := hc.Get("http://169.254.169.254/latest/meta-data/")
+	if err != nil {
+		return err
+	}
+	metaResp.Body.Close()
+	fmt.Printf("Egress metadata check: status=%d (blocked)\n", metaResp.StatusCode)
+
+	okResp, err := hc.Get(upstream.URL + "/v1/eval")
+	if err != nil {
+		return err
+	}
+	body, _ := io.ReadAll(okResp.Body)
+	okResp.Body.Close()
+	fmt.Printf("Egress allowed check: status=%d body=%s\n", okResp.StatusCode, body)
+
+	// Idle pause -> hibernate -> transparent wake on next Exec.
+	mgr.TickIdle(time.Now().Add(80 * time.Millisecond))
+	st, _ := mgr.Stats(sb.ID)
+	fmt.Printf("After short idle: sandbox=%s state=%s\n", st.ID, st.State)
+
+	mgr.TickIdle(time.Now().Add(200 * time.Millisecond))
+	st, _ = mgr.Stats(sb.ID)
+	fmt.Printf("After long idle:  sandbox=%s state=%s (VMM killed, snapshot saved)\n", st.ID, st.State)
+
+	// Fork 3 parallel attempts from the checkpointed sandbox.
+	forks, err := mgr.Fork(ctx, sb.ID, 3)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("=== Forked %d parallel attempts ===\n", len(forks))
+	for i, f := range forks {
+		cmd := fmt.Sprintf("echo fork-%d >> state.txt && tr '\\n' ' ' < state.txt", i)
+		out, err := mgr.Exec(ctx, f.ID, "/bin/sh", "-c", cmd)
+		if err != nil {
+			return err
+		}
+		fst, _ := mgr.Stats(f.ID)
+		fmt.Printf("  %s -> %q (execs=%d disk=%dB rss=%dKB)\n",
+			f.ID, strings.TrimSpace(string(out.Stdout)), fst.Accounting.ExecCount, fst.Accounting.DiskBytes, fst.Accounting.RssKB)
+	}
+
+	// Print parent accounting (including proxy egress counters) and destroy all.
+	st, _ = mgr.Stats(sb.ID)
+	fmt.Printf("Parent accounting: execs=%d egress_allowed=%d egress_blocked=%d egress_recv=%dB\n",
+		st.Accounting.ExecCount, st.Accounting.Egress.RequestsAllowed, st.Accounting.Egress.RequestsBlocked, st.Accounting.Egress.BytesReceived)
+	fmt.Println("=== Stage 6 Demo complete (destroying sandboxes) ===")
+	return nil
 }
 
 func parseVMSocketFlag(subcmd string, args []string) (string, []string, error) {

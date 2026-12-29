@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Jsackitey1/forkbox/internal/agent"
+	"github.com/Jsackitey1/forkbox/internal/proxy"
 	"github.com/Jsackitey1/forkbox/internal/virtio"
 )
 
@@ -222,9 +223,10 @@ func CaptureSnapshot(dir string, vm *VM, vcpu *VCPU, serial *Serial, bus *virtio
 // RestoreConfig configures restoring or forking a VM from a snapshot directory.
 type RestoreConfig struct {
 	SnapshotDir string
-	VsockSocket string // fresh host Unix bridge socket for this clone
-	CtlSocket   string // optional VMM control socket for pause/resume/snapshot
-	GuestCID    uint64 // unique guest CID for this clone (defaults to DefaultGuestCID)
+	VsockSocket string       // fresh host Unix bridge socket for this clone
+	CtlSocket   string       // optional VMM control socket for pause/resume/snapshot
+	EgressProxy *proxy.Proxy // optional host egress proxy attached on vsock port 5001
+	GuestCID    uint64       // unique guest CID for this clone (defaults to DefaultGuestCID)
 	DiskBase    string // override base disk path (defaults to manifest.DiskPath)
 	DiskOverlay string // per-fork CoW disk overlay file path
 	Out         io.Writer
@@ -335,6 +337,12 @@ func RestoreVM(cfg RestoreConfig) (Exit, error) {
 			vs.Transport = tr
 			if err := tr.Restore(ts); err != nil {
 				return Exit{}, err
+			}
+			if cfg.EgressProxy != nil {
+				ep := cfg.EgressProxy
+				vs.ListenHost(proxy.DefaultVsockPort, func(c *virtio.VsockConn) {
+					ep.ServeRawStream(c)
+				})
 			}
 			if cfg.VsockSocket != "" {
 				cleanup, err := vs.ServeUnixBridge(cfg.VsockSocket, agent.DefaultPort)

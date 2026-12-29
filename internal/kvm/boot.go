@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/Jsackitey1/forkbox/internal/agent"
+	"github.com/Jsackitey1/forkbox/internal/proxy"
 	"github.com/Jsackitey1/forkbox/internal/virtio"
 )
 
@@ -70,9 +71,10 @@ type LinuxConfig struct {
 	DiskPath     string // optional backing file for virtio-blk
 	DiskReadOnly bool
 	DisableRNG   bool   // when false (default), attaches virtio-rng
-	VsockSocket  string // optional host Unix socket bridging to guest AF_VSOCK agent
-	CtlSocket    string // optional host Unix socket for live pause/resume/snapshot
-	GuestCID     uint64 // defaults to virtio.DefaultGuestCID (3)
+	VsockSocket  string       // optional host Unix socket bridging to guest AF_VSOCK agent
+	CtlSocket    string       // optional host Unix socket for live pause/resume/snapshot
+	EgressProxy  *proxy.Proxy // optional host egress proxy attached on vsock port 5001
+	GuestCID     uint64       // defaults to virtio.DefaultGuestCID (3)
 	Out          io.Writer
 	In           io.Reader // optional: when non-nil, bytes are fed into COM1 RX
 }
@@ -436,9 +438,15 @@ func BootLinux(cfg LinuxConfig) (Exit, error) {
 		defer f.Close()
 		bus.Add(blk)
 	}
-	if cfg.VsockSocket != "" || cfg.GuestCID != 0 {
+	if cfg.VsockSocket != "" || cfg.GuestCID != 0 || cfg.EgressProxy != nil {
 		vs := virtio.NewVsock(cfg.GuestCID)
 		vs.Transport = bus.Add(vs)
+		if cfg.EgressProxy != nil {
+			ep := cfg.EgressProxy
+			vs.ListenHost(proxy.DefaultVsockPort, func(c *virtio.VsockConn) {
+				ep.ServeRawStream(c)
+			})
+		}
 		if cfg.VsockSocket != "" {
 			cleanup, err := vs.ServeUnixBridge(cfg.VsockSocket, agent.DefaultPort)
 			if err != nil {

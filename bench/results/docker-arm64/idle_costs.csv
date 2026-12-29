@@ -1,4 +1,4 @@
 state,rss_kb,pss_kb,private_kb,wake_us,notes
-running,12568,12070,11576,0,active sandbox ready for immediate exec
-paused,12568,12070,11576,0,pause took 0us; RAM retained
-hibernated,0,0,0,302,hibernate (snapshot+kill) took 176us; 0 host process RAM
+running,12572,12074,11580,0,active sandbox ready for immediate exec
+paused,12572,12074,11580,0,pause took 0us; RAM retained
+hibernated,0,0,0,310,hibernate (snapshot+kill) took 196us; 0 host process RAM

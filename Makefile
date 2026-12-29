@@ -1,5 +1,8 @@
 IMAGE       ?= forkbox-dev
 GOCACHE_VOL ?= forkbox-gocache
+VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.1.0-dev)
+COMMIT      ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo local)
+LDFLAGS     := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 
 # Match host architecture so Linux syscalls (clone3/UseCgroupFD, cgroup v2) run natively.
 # On arm64, pass --no-seccomp in demos because internal/container/hardening.go currently
@@ -23,7 +26,7 @@ DOCKER_RUN = docker run --rm --privileged --cgroupns=private \
 	-w /workspace \
 	$(IMAGE)
 
-.PHONY: help dev-build shell build build-agent vet test probe bench bench-container bench-pause demo-stage1 demo-stage2 demo-stage6 eval clean
+.PHONY: help dev-build shell fmt lint build build-agent vet test test-race probe bench bench-container bench-pause demo-stage1 demo-stage2 demo-stage6 eval clean
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -39,17 +42,26 @@ shell: ## Open an interactive Linux shell inside the dev container
 		-w /workspace \
 		$(IMAGE) bash
 
+fmt: ## Format all Go files with gofmt -s
+	$(DOCKER_RUN) gofmt -s -w .
+
+lint: ## Check formatting (gofmt -s) and run go vet
+	$(DOCKER_RUN) bash -c 'unfmt=$$(gofmt -s -l .); if [ -n "$$unfmt" ]; then echo "Needs gofmt:"; echo "$$unfmt"; exit 1; fi; go vet ./...'
+
 build: ## Build the Linux ./forkbox binary inside the dev container
-	$(DOCKER_RUN) go build -o /workspace/forkbox ./cmd/forkbox
+	$(DOCKER_RUN) go build -ldflags "$(LDFLAGS)" -o /workspace/forkbox ./cmd/forkbox
 
 build-agent: ## Build the static Linux x86_64 guest agent binary (./forkbox-agent)
-	$(DOCKER_RUN) env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /workspace/forkbox-agent ./cmd/forkbox-agent
+	$(DOCKER_RUN) env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o /workspace/forkbox-agent ./cmd/forkbox-agent
 
 vet: ## Run go vet inside the dev container
 	$(DOCKER_RUN) go vet ./...
 
 test: ## Run go vet and go test inside the dev container
 	$(DOCKER_RUN) bash -c 'go vet ./... && go test -v ./...'
+
+test-race: ## Run go vet and uncached race-detector tests inside the dev container
+	$(DOCKER_RUN) bash -c 'go vet ./... && go test -count=1 -race ./...'
 
 probe: build ## Run Stage 0 host probe inside the dev container
 	$(DOCKER_RUN) ./forkbox probe

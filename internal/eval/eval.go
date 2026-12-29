@@ -26,13 +26,13 @@ import (
 
 // Config controls one evaluation run.
 type Config struct {
-	RepoRoot     string // repo root for LOC counting (defaults to ".")
-	OutDir       string // directory for CSV + host_facts.json outputs
-	ChartsDir    string // directory for generated SVG charts
-	ReportPath   string // path for generated markdown report (e.g. docs/evaluation.md)
-	Iterations   int    // iterations for latency microbenchmarks (default 30)
-	ForkScales   []int  // concurrent fork counts (default [1, 8, 32])
-	DisableSeccomp bool // passed to container benchmarks on arm64 Linux
+	RepoRoot       string // repo root for LOC counting (defaults to ".")
+	OutDir         string // directory for CSV + host_facts.json outputs
+	ChartsDir      string // directory for generated SVG charts
+	ReportPath     string // path for generated markdown report (e.g. docs/evaluation.md)
+	Iterations     int    // iterations for latency microbenchmarks (default 30)
+	ForkScales     []int  // concurrent fork counts (default [1, 8, 32])
+	DisableSeccomp bool   // passed to container benchmarks on arm64 Linux
 }
 
 // HostFacts records the exact environment where numbers were collected.
@@ -53,32 +53,32 @@ type HostFacts struct {
 // ForkScaleResult measures wall-clock latency to fork N sandboxes in
 // parallel and aggregate/per-fork memory cost.
 type ForkScaleResult struct {
-	Count         int     `json:"count"`
-	TotalMS       float64 `json:"total_ms"`
-	PerForkMS     float64 `json:"per_fork_ms"`
-	AvgRssKB      uint64  `json:"avg_rss_kb"`
-	AvgPssKB      uint64  `json:"avg_pss_kb"`
-	AvgSharedKB   uint64  `json:"avg_shared_kb"`
-	AvgPrivateKB  uint64  `json:"avg_private_kb"`
-	AvgDiskBytes  uint64  `json:"avg_disk_bytes"`
+	Count        int     `json:"count"`
+	TotalMS      float64 `json:"total_ms"`
+	PerForkMS    float64 `json:"per_fork_ms"`
+	AvgRssKB     uint64  `json:"avg_rss_kb"`
+	AvgPssKB     uint64  `json:"avg_pss_kb"`
+	AvgSharedKB  uint64  `json:"avg_shared_kb"`
+	AvgPrivateKB uint64  `json:"avg_private_kb"`
+	AvgDiskBytes uint64  `json:"avg_disk_bytes"`
 }
 
 // IdleCostResult compares memory and wake latency across sandbox states.
 type IdleCostResult struct {
-	State      string  `json:"state"` // "running" | "paused" | "hibernated"
-	RssKB      uint64  `json:"rss_kb"`
-	PssKB      uint64  `json:"pss_kb"`
-	PrivateKB  uint64  `json:"private_kb"`
-	WakeUS     int64   `json:"wake_us"`
-	Notes      string  `json:"notes"`
+	State     string `json:"state"` // "running" | "paused" | "hibernated"
+	RssKB     uint64 `json:"rss_kb"`
+	PssKB     uint64 `json:"pss_kb"`
+	PrivateKB uint64 `json:"private_kb"`
+	WakeUS    int64  `json:"wake_us"`
+	Notes     string `json:"notes"`
 }
 
 // ThroughputResult records sequential I/O throughput in MiB/s.
 type ThroughputResult struct {
-	Operation string  `json:"operation"`
-	Bytes     int64   `json:"bytes"`
+	Operation  string  `json:"operation"`
+	Bytes      int64   `json:"bytes"`
 	DurationMS float64 `json:"duration_ms"`
-	MiBPerSec float64 `json:"mib_per_sec"`
+	MiBPerSec  float64 `json:"mib_per_sec"`
 }
 
 // RuntimeStatus records whether comparison runtimes are installed on this host.

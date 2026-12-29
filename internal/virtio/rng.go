@@ -18,12 +18,12 @@ func NewRNG() *RNG {
 	return &RNG{Source: rand.Reader}
 }
 
-func (r *RNG) DeviceID() uint32             { return DeviceIDRng }
-func (r *RNG) Features() uint64             { return 0 }
-func (r *RNG) NumQueues() int               { return 1 }
-func (r *RNG) QueueMaxSize(_ int) uint16    { return rngQueueSize }
-func (r *RNG) Config() []byte               { return nil }
-func (r *RNG) OnReset()                     {}
+func (r *RNG) DeviceID() uint32          { return DeviceIDRng }
+func (r *RNG) Features() uint64          { return 0 }
+func (r *RNG) NumQueues() int            { return 1 }
+func (r *RNG) QueueMaxSize(_ int) uint16 { return rngQueueSize }
+func (r *RNG) Config() []byte            { return nil }
+func (r *RNG) OnReset()                  {}
 
 func (r *RNG) OnQueueNotify(queueIdx int, q *Queue, mem []byte) bool {
 	if queueIdx != 0 {

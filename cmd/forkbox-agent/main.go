@@ -66,11 +66,19 @@ func acceptVsock(listenFD int) (*os.File, error) {
 	return os.NewFile(nfd, fmt.Sprintf("vsock-%d:%d", peer.CID, peer.Port)), nil
 }
 
+var version = "0.1.0-dev"
+
 func main() {
 	port := agent.DefaultPort
 	unixPath := ""
 	for i := 1; i < len(os.Args); i++ {
 		switch os.Args[i] {
+		case "-h", "--help":
+			fmt.Fprintf(os.Stdout, "forkbox-agent %s — guest control agent for Forkbox microVMs\n\nUsage:\n  forkbox-agent [--port %d] [--unix PATH]\n", version, agent.DefaultPort)
+			return
+		case "-v", "--version":
+			fmt.Printf("forkbox-agent %s\n", version)
+			return
 		case "--port":
 			if i+1 >= len(os.Args) {
 				fmt.Fprintln(os.Stderr, "forkbox-agent: --port needs a number")

@@ -23,10 +23,10 @@ const (
 	ierDataAvail = 0x01 // received data available interrupt
 	ierTHREmpty  = 0x02 // transmit holding register empty interrupt
 
-	iirNoPending    = 0x01
-	iirTHRE         = 0x02
-	iirRDA          = 0x04
-	iirFIFOEnabled  = 0xC0
+	iirNoPending   = 0x01
+	iirTHRE        = 0x02
+	iirRDA         = 0x04
+	iirFIFOEnabled = 0xC0
 
 	lcrDLAB = 0x80
 	mcrLoop = 0x10

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/Jsackitey1/forkbox/internal/kvm"
@@ -112,5 +114,22 @@ func TestParseStage5VMFlags(t *testing.T) {
 	}
 	if _, err := parseEvalOpts([]string{"--scales", "0"}); err == nil {
 		t.Error("expected error for invalid scale 0")
+	}
+}
+
+func TestHelpAndVersionOutput(t *testing.T) {
+	var buf bytes.Buffer
+	printVersion(&buf)
+	if !strings.Contains(buf.String(), "forkbox ") {
+		t.Errorf("unexpected version output: %q", buf.String())
+	}
+	for _, topic := range []string{"", "vm", "run", "proxy", "eval"} {
+		buf.Reset()
+		if !handleHelpCommand(&buf, topic) || buf.Len() == 0 {
+			t.Errorf("handleHelpCommand(%q) failed", topic)
+		}
+	}
+	if handleHelpCommand(&buf, "nonexistent") {
+		t.Error("expected unknown help topic to return false")
 	}
 }

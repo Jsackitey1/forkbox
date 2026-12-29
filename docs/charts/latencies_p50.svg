@@ -3,27 +3,27 @@
 <style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;fill:#111827}.title{font-size:14px;font-weight:600}.lbl{font-size:12px;fill:#374151}.val{font-size:12px;font-weight:500;fill:#111827}</style>
 <text x="20" y="30" class="title">Operation Latency (p50, ms) — arm64 (docker-desktop-linuxkit (no KVM; not bare metal))</text>
 <text x="218" y="66" text-anchor="end" class="lbl">exec-true</text>
-<rect x="230" y="52" width="15.6" height="20" fill="#2563eb" rx="4"/>
-<text x="253.6" y="66" class="val">0.20 ms</text>
+<rect x="230" y="52" width="16.7" height="20" fill="#2563eb" rx="4"/>
+<text x="254.7" y="66" class="val">0.23 ms</text>
 <text x="218" y="100" text-anchor="end" class="lbl">container-cold-start</text>
-<rect x="230" y="86" width="308.3" height="20" fill="#2563eb" rx="4"/>
-<text x="546.3" y="100" class="val">3.97 ms</text>
+<rect x="230" y="86" width="301.5" height="20" fill="#2563eb" rx="4"/>
+<text x="539.5" y="100" class="val">4.07 ms</text>
 <text x="218" y="134" text-anchor="end" class="lbl">container-pause</text>
 <rect x="230" y="120" width="440.0" height="20" fill="#2563eb" rx="4"/>
-<text x="678.0" y="134" class="val">5.67 ms</text>
+<text x="678.0" y="134" class="val">5.93 ms</text>
 <text x="218" y="168" text-anchor="end" class="lbl">container-resume</text>
-<rect x="230" y="154" width="6.4" height="20" fill="#2563eb" rx="4"/>
-<text x="244.4" y="168" class="val">0.08 ms</text>
+<rect x="230" y="154" width="7.0" height="20" fill="#2563eb" rx="4"/>
+<text x="245.0" y="168" class="val">0.10 ms</text>
 <text x="218" y="202" text-anchor="end" class="lbl">syscall-1k-getpid</text>
-<rect x="230" y="188" width="15.4" height="20" fill="#2563eb" rx="4"/>
-<text x="253.4" y="202" class="val">0.20 ms</text>
+<rect x="230" y="188" width="14.8" height="20" fill="#2563eb" rx="4"/>
+<text x="252.8" y="202" class="val">0.20 ms</text>
 <text x="218" y="236" text-anchor="end" class="lbl">io-open-read-write-4k</text>
 <rect x="230" y="222" width="2.0" height="20" fill="#2563eb" rx="4"/>
-<text x="240.0" y="236" class="val">0.01 ms</text>
+<text x="240.0" y="236" class="val">0.02 ms</text>
 <text x="218" y="270" text-anchor="end" class="lbl">fs-100-stat</text>
-<rect x="230" y="256" width="7.4" height="20" fill="#2563eb" rx="4"/>
-<text x="245.4" y="270" class="val">0.10 ms</text>
+<rect x="230" y="256" width="5.3" height="20" fill="#2563eb" rx="4"/>
+<text x="243.3" y="270" class="val">0.07 ms</text>
 <text x="218" y="304" text-anchor="end" class="lbl">sandbox-exec-true</text>
-<rect x="230" y="290" width="21.0" height="20" fill="#2563eb" rx="4"/>
-<text x="259.0" y="304" class="val">0.27 ms</text>
+<rect x="230" y="290" width="21.1" height="20" fill="#2563eb" rx="4"/>
+<text x="259.1" y="304" class="val">0.28 ms</text>
 </svg>

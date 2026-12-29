@@ -70,7 +70,7 @@ type LinuxConfig struct {
 	MemorySize   int
 	DiskPath     string // optional backing file for virtio-blk
 	DiskReadOnly bool
-	DisableRNG   bool   // when false (default), attaches virtio-rng
+	DisableRNG   bool         // when false (default), attaches virtio-rng
 	VsockSocket  string       // optional host Unix socket bridging to guest AF_VSOCK agent
 	CtlSocket    string       // optional host Unix socket for live pause/resume/snapshot
 	EgressProxy  *proxy.Proxy // optional host egress proxy attached on vsock port 5001

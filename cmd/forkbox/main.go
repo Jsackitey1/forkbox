@@ -1,11 +1,5 @@
-// Command forkbox probes the host, runs the baseline benchmark every
-// later stage is compared against, (Stage 1) runs a workload in new
-// namespaces, and (Stage 3) runs a flat binary guest in a minimal
-// KVM VM. Usage: forkbox probe | bench [n] |
-// run [--detach [--id ID]] [--rootfs DIR] [--hostname NAME] [--memory-mb N] [--pids-max N] [--cpu-percent N] [--keep-caps] [--no-seccomp] -- cmd [args...] |
-// bench-container [n] | ps | pause ID | resume ID |
-// checkpoint ID [--out DIR] [--leave-paused] | restore DIR [--id ID] |
-// kill ID | bench-pause [n] | vm run IMAGE | vm boot --kernel BZIMAGE [--initrd FILE] [--cmdline STR] [--memory-mb N]
+// Command forkbox is a forkable microVM and container sandbox runtime in Go.
+// Run `forkbox --help` for full command documentation.
 package main
 
 import (
@@ -38,10 +32,27 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: forkbox probe | bench [n] | run [--detach [--id ID]] [run flags] -- cmd [args...] | bench-container [n] | ps | pause ID | resume ID | checkpoint ID [--out DIR] [--leave-paused] | restore DIR [--id ID] | kill ID | bench-pause [n] | vm run IMAGE | vm boot --kernel BZIMAGE [--initrd FILE] [--cmdline STR] [--memory-mb N]")
+		printMainHelp(os.Stderr)
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "-h", "--help":
+		printMainHelp(os.Stdout)
+		return
+	case "help":
+		topic := ""
+		if len(os.Args) > 2 {
+			topic = os.Args[2]
+		}
+		if !handleHelpCommand(os.Stdout, topic) {
+			fmt.Fprintf(os.Stderr, "unknown help topic %q\n\n", topic)
+			printMainHelp(os.Stderr)
+			os.Exit(2)
+		}
+		return
+	case "version", "--version", "-v":
+		printVersion(os.Stdout)
+		return
 	case "probe":
 		r := hostprobe.Probe()
 		fmt.Printf("os=%s arch=%s kernel=%s cpus=%d\n", r.OS, r.Arch, r.Kernel, r.CPUs)
@@ -82,6 +93,10 @@ func main() {
 			os.Exit(1)
 		}
 	case "run":
+		if len(os.Args) > 2 && isHelpArg(os.Args[2]) {
+			printRunHelp(os.Stdout)
+			return
+		}
 		cfg, detach, id, err := parseRun(os.Args[2:])
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -233,12 +248,14 @@ func main() {
 			os.Exit(1)
 		}
 	case "vm":
-		// Stage 3/4: run a flat binary guest (`vm run`), boot a Linux
-		// microVM with virtio-mmio devices (`vm boot`), or control the
-		// guest agent over vsock (`vm exec`, `vm health`, `vm push`, `vm pull`).
+		// Stage 3/4/5/6: microVM execution, snapshots, CoW forking, and vsock control.
 		if len(os.Args) < 3 {
-			fmt.Fprintln(os.Stderr, "usage: forkbox vm run IMAGE | vm boot --kernel BZIMAGE [--initrd FILE] [--disk FILE] [--disk-ro] [--vsock-sock PATH] [--cmdline STR] [--memory-mb N] | vm exec --socket PATH -- CMD [ARGS...] | vm health --socket PATH | vm push --socket PATH LOCAL REMOTE | vm pull --socket PATH REMOTE LOCAL")
+			printVMHelp(os.Stderr)
 			os.Exit(2)
+		}
+		if isHelpArg(os.Args[2]) {
+			printVMHelp(os.Stdout)
+			return
 		}
 		switch os.Args[2] {
 		case "run":
@@ -550,10 +567,15 @@ func main() {
 			}
 			fmt.Printf("pulled=%s bytes=%d\n", rest[1], len(data))
 		default:
-			fmt.Fprintln(os.Stderr, "usage: forkbox vm run IMAGE | vm boot ... | vm restore ... | vm snapshot ... | vm fork ... | vm exec ... | vm health ... | vm push ... | vm pull ... | vm reseed ... | vm mem ...")
+			fmt.Fprintf(os.Stderr, "unknown vm subcommand %q\n\n", os.Args[2])
+			printVMHelp(os.Stderr)
 			os.Exit(2)
 		}
 	case "proxy":
+		if len(os.Args) > 2 && isHelpArg(os.Args[2]) {
+			printProxyHelp(os.Stdout)
+			return
+		}
 		opts, err := parseProxyOpts(os.Args[2:])
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -590,6 +612,10 @@ func main() {
 			os.Exit(1)
 		}
 	case "eval":
+		if len(os.Args) > 2 && isHelpArg(os.Args[2]) {
+			printEvalHelp(os.Stdout)
+			return
+		}
 		cfg, err := parseEvalOpts(os.Args[2:])
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -619,7 +645,7 @@ func main() {
 			fmt.Printf("  report=%s\n", cfg.ReportPath)
 		}
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q\n", os.Args[1])
+		fmt.Fprintf(os.Stderr, "unknown command %q (run 'forkbox --help' for usage)\n", os.Args[1])
 		os.Exit(2)
 	}
 }

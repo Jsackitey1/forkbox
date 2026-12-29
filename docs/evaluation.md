@@ -4,7 +4,7 @@ Generated automatically by `forkbox eval`. All numbers below were measured direc
 
 ## Host Environment
 
-- **Timestamp (UTC):** `2026-12-29T02:18:50Z`
+- **Timestamp (UTC):** `2026-12-29T02:35:22Z`
 - **Environment:** `docker-desktop-linuxkit (no KVM; not bare metal)`
 - **OS / Arch / Kernel:** `linux/arm64`, kernel `7.0.14-linuxkit`, `8` CPUs
 - **Capabilities:** `kvm_device=false`, `kvm_access=false`, `virt_flags=false`, `cgroup_v2=true`
@@ -16,14 +16,14 @@ Generated automatically by `forkbox eval`. All numbers below were measured direc
 
 | Operation | N | Min (us) | p50 (us) | p95 (us) | p99 (us) | Max (us) | Mean (us) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `exec-true` | 25 | 157 | 201 | 240 | 855 | 855 | 223 |
-| `container-cold-start` | 20 | 3555 | 3974 | 5165 | 10409 | 10409 | 4372 |
-| `container-pause` | 20 | 70 | 5671 | 6150 | 6174 | 6174 | 4943 |
-| `container-resume` | 20 | 63 | 82 | 125 | 126 | 126 | 88 |
-| `syscall-1k-getpid` | 25 | 182 | 199 | 203 | 205 | 205 | 194 |
-| `io-open-read-write-4k` | 25 | 14 | 15 | 26 | 30 | 30 | 16 |
-| `fs-100-stat` | 25 | 75 | 96 | 113 | 114 | 114 | 95 |
-| `sandbox-exec-true` | 20 | 250 | 271 | 313 | 321 | 321 | 276 |
+| `exec-true` | 25 | 187 | 225 | 317 | 1402 | 1402 | 276 |
+| `container-cold-start` | 20 | 3629 | 4066 | 4864 | 5089 | 5089 | 4148 |
+| `container-pause` | 20 | 97 | 5933 | 6238 | 6319 | 6319 | 5598 |
+| `container-resume` | 20 | 70 | 95 | 141 | 191 | 191 | 102 |
+| `syscall-1k-getpid` | 25 | 198 | 199 | 215 | 224 | 224 | 203 |
+| `io-open-read-write-4k` | 25 | 15 | 16 | 31 | 33 | 33 | 18 |
+| `fs-100-stat` | 25 | 68 | 72 | 100 | 140 | 140 | 77 |
+| `sandbox-exec-true` | 20 | 253 | 285 | 361 | 384 | 384 | 295 |
 
 ![Latency p50 chart](charts/latencies_p50.svg)
 
@@ -31,10 +31,10 @@ Generated automatically by `forkbox eval`. All numbers below were measured direc
 
 | Concurrent Forks | Total Wall (ms) | Per-Fork (ms) | Avg RSS (KiB) | Avg PSS (KiB) | Avg Shared (KiB) | Avg Private (KiB) | Avg Disk (B) |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 0.53 | 0.53 | 12576 | 12078 | 992 | 11584 | 42 |
-| 8 | 1.87 | 0.23 | 15206 | 14708 | 992 | 14214 | 42 |
-| 32 | 4.99 | 0.16 | 15282 | 14784 | 992 | 14290 | 42 |
-| 64 | 9.22 | 0.14 | 15621 | 15123 | 992 | 14629 | 42 |
+| 1 | 0.57 | 0.57 | 12584 | 12086 | 992 | 11592 | 42 |
+| 8 | 1.73 | 0.22 | 15336 | 14838 | 992 | 14344 | 42 |
+| 32 | 5.59 | 0.17 | 15586 | 15088 | 992 | 14594 | 42 |
+| 64 | 9.93 | 0.16 | 15929 | 15431 | 992 | 14937 | 42 |
 
 ![Fork scaling chart](charts/fork_scaling.svg)
 
@@ -42,16 +42,16 @@ Generated automatically by `forkbox eval`. All numbers below were measured direc
 
 | State | RSS (KiB) | PSS (KiB) | Private (KiB) | Wake Latency (us) | Notes |
 |---|---:|---:|---:|---:|---|
-| `running` | 12568 | 12070 | 11576 | 0 | active sandbox ready for immediate exec |
-| `paused` | 12568 | 12070 | 11576 | 0 | pause took 0us; RAM retained |
-| `hibernated` | 0 | 0 | 0 | 302 | hibernate (snapshot+kill) took 176us; 0 host process RAM |
+| `running` | 12572 | 12074 | 11580 | 0 | active sandbox ready for immediate exec |
+| `paused` | 12572 | 12074 | 11580 | 0 | pause took 0us; RAM retained |
+| `hibernated` | 0 | 0 | 0 | 310 | hibernate (snapshot+kill) took 196us; 0 host process RAM |
 
 ## Sequential I/O Throughput
 
 | Operation | Bytes | Duration (ms) | Throughput (MiB/s) |
 |---|---:|---:|---:|
-| `seq-write-sync` | 8388608 | 18.45 | 433.5 |
-| `seq-read` | 8388608 | 0.68 | 11804.5 |
+| `seq-write-sync` | 8388608 | 15.32 | 522.0 |
+| `seq-read` | 8388608 | 0.88 | 9058.3 |
 
 ## Security Surface & Isolation Checks
 
@@ -59,7 +59,7 @@ Generated automatically by `forkbox eval`. All numbers below were measured direc
 - **Guest NIC by default:** `false` (egress only via host vsock proxy)
 - **External Go dependencies:** `0` (standard library only)
 - **Seccomp:** x86_64 BPF filter skipped on arm64 host (--no-seccomp)
-- **Total trusted-path code:** `7472` non-test Go LOC
+- **Total trusted-path code:** `7656` non-test Go LOC
 
 ### Trusted-Path LOC Breakdown
 
@@ -71,8 +71,8 @@ Generated automatically by `forkbox eval`. All numbers below were measured direc
 | `internal/agent` | 1 | 274 |
 | `internal/container` | 5 | 939 |
 | `internal/sandbox` | 2 | 992 |
-| `cmd/forkbox` | 1 | 1204 |
-| `cmd/forkbox-agent` | 1 | 123 |
+| `cmd/forkbox` | 2 | 1381 |
+| `cmd/forkbox-agent` | 1 | 130 |
 
 ![Trusted-path LOC chart](charts/trusted_loc.svg)
 

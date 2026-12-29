@@ -1,118 +1,142 @@
 # Forkbox
 
-A forkable sandbox runtime in Go, built incrementally from Linux containers toward minimal KVM microVMs with copy-on-write snapshot/fork.
+[![CI](https://github.com/Jsackitey1/forkbox/actions/workflows/ci.yml/badge.svg)](https://github.com/Jsackitey1/forkbox/actions/workflows/ci.yml)
+[![Go 1.23+](https://img.shields.io/badge/Go-1.23%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-0%20(stdlib%20only)-16a34a)](#highlights)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-> **Note:** Forkbox is under active development and is not intended as a production security boundary. Container stages harden workloads with namespaces, capability drops, seccomp, and cgroup v2 ceilings as defense in depth, while sharing the host kernel until the KVM microVM stages are implemented.
+**A forkable microVM and container sandbox runtime in Go — standard library only.**
+
+Forkbox combines hardened Linux containers, a minimal raw-ioctl KVM VMM, `virtio-mmio` devices, copy-on-write snapshot/fork (`MAP_PRIVATE` RAM + per-fork disk overlays), a zero-NIC vsock guest agent, and a host-side allowlisted HTTP egress proxy with credential injection.
+
+> **Disclaimer:** Forkbox is a systems engineering and research runtime, not audited for multi-tenant production use. See [SECURITY.md](SECURITY.md) for the threat model and honest limits.
+
+---
+
+## Highlights
+
+- **Zero external dependencies:** Pure Go 1.23 standard library across the entire VMM, virtio stack, container runtime, guest agent, egress proxy, and evaluation harness.
+- **Hardened Linux containers:** PID/UTS/mount/IPC/net namespaces, `pivot_root`, capability drops, `no_new_privs`, `x86_64` seccomp BPF denylist, cgroup v2 ceilings (`memory.max`, `pids.max`, `cpu.max`), freezer pause/resume, and `/proc` checkpoints.
+- **Minimal KVM VMM (`x86_64`):** Direct 64-bit Linux `bzImage` + initramfs boot, 4-level identity page tables, in-kernel `IRQCHIP` + `PIT2`, host `CPUID`, and interactive COM1 16550A serial console.
+- **Tiny 4-device surface (no guest NIC):** `COM1`, `virtio-rng`, `virtio-blk` (with per-fork `COWDisk` overlays), and `virtio-vsock` (host control + egress proxy).
+- **Snapshot & CoW forking:** Versioned `v1` snapshot bundles (`manifest.json` + `mem.bin`), `MAP_PRIVATE` copy-on-write RAM sharing, `VIRTIO_VSOCK_EVENT_TRANSPORT_RESET`, and clone entropy/clock reseeding.
+- **Agent sandbox layer:** Warm pool, guest-agent idle detection (`running` → `paused` → `hibernated`), parallel fork attempts, per-sandbox CPU/memory/disk/egress accounting, timeouts, and kill switch.
+- **Host-side egress proxy:** Default deny-all allowlist, DNS + IP SSRF blocking (including cloud metadata `169.254.169.254`), and host-side header credential injection so secrets never enter the guest.
+
+```text
+Host                                      Guest MicroVM (no NIC)
+┌──────────────────────────────────┐      ┌──────────────────────────┐
+│ Sandbox Manager / Warm Pool      │      │ Linux x86_64 Kernel      │
+│ Egress Proxy (allowlist+secrets) │◄────►│ virtio-vsock (:5000/5001)│
+│ VMM (KVM + MAP_PRIVATE CoW RAM)  │      │ forkbox-agent            │
+│ COWDisk Overlay (RO base rootfs) │◄────►│ virtio-blk / virtio-rng  │
+└──────────────────────────────────┘      └──────────────────────────┘
+```
+
+For full internals and memory layouts, see [docs/architecture.md](docs/architecture.md).
+
+---
 
 ## Requirements
 
-- **Linux:** Go 1.23+, Linux kernel with namespaces and cgroup v2 (root or sufficient privileges for namespace, mount, and cgroup operations). Running KVM guests (`forkbox vm run`) additionally requires `/dev/kvm` on an `x86_64` host (bare metal or nested virtualization).
-- **macOS (or any Docker host):** Docker with the included Linux dev container (`Dockerfile.dev` and `Makefile`), which bundles Go 1.23, an Alpine rootfs at `/opt/alpine-rootfs`, and cgroup v2 subtree delegation.
-- **Architecture note:** The current seccomp BPF denylist in `internal/container/hardening.go` targets `x86_64`. On `arm64` Linux, pass `--no-seccomp` (handled automatically by the `Makefile` demos).
+- **macOS or Linux with Docker (fastest way to try):** Docker + included Linux dev container (`Dockerfile.dev` and `Makefile`, bundles Go 1.23, Alpine rootfs at `/opt/alpine-rootfs`, and cgroup v2).
+- **Native Linux:** Go 1.23+, Linux kernel with namespaces and cgroup v2.
+- **KVM microVM execution (`forkbox vm ...`):** Linux `x86_64` host with `/dev/kvm` (bare metal or nested virtualization).
+
+> **Architecture note:** The container seccomp BPF filter targets `x86_64`. On `arm64` Linux, pass `--no-seccomp` (handled automatically by the `Makefile` demos).
+
+---
 
 ## Quick Start
 
-### With Docker (macOS or Linux)
-
-Build the dev image once, then run tests, probes, demos, or benchmarks inside it:
+### 1. Docker Dev Environment (macOS or Linux)
 
 ```bash
-make dev-build
-make test
-make probe
-make demo-stage1
-make demo-stage2
+make dev-build      # build Linux dev container once
+make test-race      # run go vet + full race test suite
+make probe          # inspect host kernel, cgroup v2, and /dev/kvm
+make demo-stage1    # isolated container (Alpine rootfs, PID 1, limits, blocked mount)
+make demo-stage2    # detached lifecycle (pause, checkpoint, resume, restore, kill)
+make demo-stage6    # warm pool, egress proxy + secret injection, hibernate, parallel forks
+make eval           # run benchmarks, generate SVG charts and docs/evaluation.md
 ```
 
-Run `make help` to see all available targets (`shell`, `build`, `vet`, `test`, `probe`, `bench`, `bench-container`, `bench-pause`, `demo-stage1`, `demo-stage2`, `clean`).
+Run `make help` for all targets or `./forkbox --help` for full CLI reference.
 
-### Native Linux
+### 2. Containers (Native Linux)
 
 ```bash
 go build -o forkbox ./cmd/forkbox
-go vet ./...
-go test -v ./...
-
-# Inspect host readiness (kernel, cgroup v2, /dev/kvm)
+./forkbox --help
 ./forkbox probe
 
-# Run an isolated workload with resource limits
+# Isolated workload with cgroup v2 ceilings
 sudo ./forkbox run \
   --rootfs /path/to/alpine-rootfs \
   --hostname sandbox-demo \
-  --memory-mb 64 \
-  --pids-max 32 \
-  --cpu-percent 50 \
+  --memory-mb 64 --pids-max 32 --cpu-percent 50 \
   -- /bin/sh -c 'hostname && echo pid=$$ && ps aux'
-```
 
-### Detached Lifecycle & Checkpoints
-
-Detached container state and logs are stored under `$FORKBOX_STATE_DIR` (defaults to `$XDG_STATE_HOME/forkbox` or `~/.local/state/forkbox`):
-
-```bash
-# Start a detached container
+# Detached lifecycle (state under $FORKBOX_STATE_DIR)
 ./forkbox run --detach --id demo1 -- /bin/sh -c 'i=0; while true; do i=$((i+1)); echo $i; sleep 1; done'
 ./forkbox ps
-
-# Pause (cgroup v2 freezer when available, otherwise SIGSTOP fallback) and resume
-./forkbox pause demo1
-./forkbox resume demo1
-
-# Snapshot /proc state and config, then relaunch under a new ID
-./forkbox checkpoint demo1 --out ./ckpt-demo1
-./forkbox restore ./ckpt-demo1 --id demo2
-
-# Terminate and clean up
-./forkbox kill demo1
-./forkbox kill demo2
+./forkbox pause demo1 && ./forkbox checkpoint demo1 --out ./ckpt-demo1
+./forkbox resume demo1 && ./forkbox restore ./ckpt-demo1 --id demo2
+./forkbox kill demo1 && ./forkbox kill demo2
 ```
 
-> **Checkpoint note:** Without CRIU, `checkpoint` captures the container configuration, environment, process tree, and raw `/proc` snapshots (`status`, `cmdline`, `environ`, `maps`, `stat`, `exe`, `cwd`, and open `fd` targets). Memory and register state are not captured (`memory_restored=false`), and `restore` relaunches the recorded workload in a fresh container.
-
-### Minimal KVM VMM & Virtio Control
-
-Run a flat 16-bit real-mode binary guest or boot a 64-bit Linux `bzImage` with `virtio-mmio` devices (`virtio-rng`, `virtio-blk`, `virtio-vsock`) on a Linux `x86_64` host with `/dev/kvm`:
+### 3. KVM MicroVMs, Snapshots & Copy-on-Write Forking (`x86_64` KVM Host)
 
 ```bash
-# 22-byte flat binary smoke test
+# Build static guest agent & BusyBox initramfs
+make build-agent
+./scripts/build-guest-initramfs.sh
+
+# 22-byte real-mode smoke test (prints "hello" over COM1 and halts)
 ./forkbox vm run guest/hello.bin
 
-# Direct 64-bit Linux kernel boot with virtio-blk + virtio-vsock guest agent bridge
+# Boot a 64-bit Linux kernel with virtio-blk, virtio-vsock, and host egress proxy
 ./forkbox vm boot \
   --kernel /path/to/bzImage \
-  --initrd /path/to/initramfs.cpio.gz \
+  --initrd guest/initramfs.cpio.gz \
   --disk /path/to/rootfs.img \
-  --vsock-sock /tmp/forkbox-vm.sock \
+  --vsock-sock /tmp/vm.sock \
+  --ctl-sock /tmp/vm.ctl \
+  --egress-allow api.example.com \
+  --egress-inject api.example.com:Authorization:"Bearer host-secret" \
   --memory-mb 128
 
-# Control the guest agent over vsock (no guest NIC required)
-./forkbox vm health --socket /tmp/forkbox-vm.sock
-./forkbox vm exec --socket /tmp/forkbox-vm.sock -- uname -a
-./forkbox vm push --socket /tmp/forkbox-vm.sock ./local.txt /tmp/remote.txt
-./forkbox vm pull --socket /tmp/forkbox-vm.sock /tmp/remote.txt ./downloaded.txt
+# Control the guest over vsock (no guest NIC)
+./forkbox vm health --socket /tmp/vm.sock
+./forkbox vm exec --socket /tmp/vm.sock -- uname -a
+./forkbox vm push --socket /tmp/vm.sock ./local.txt /tmp/remote.txt
+./forkbox vm pull --socket /tmp/vm.sock /tmp/remote.txt ./downloaded.txt
 
-# Snapshot a running VM and fork copy-on-write clones (MAP_PRIVATE RAM + CoW disk overlays)
-./forkbox vm snapshot --ctl /tmp/forkbox-vm.ctl --out ./vm-snap
+# Snapshot once, fork 16 MAP_PRIVATE CoW clones, reseed, and inspect host RSS/PSS
+./forkbox vm snapshot --ctl /tmp/vm.ctl --out ./vm-snap
 ./forkbox vm fork ./vm-snap --count 16 --dir /tmp/forkbox-forks
 ./forkbox vm reseed --socket /tmp/forkbox-forks/fork-0.sock --hostname fork-0 --sync-clock
-./forkbox vm mem <pid1> <pid2> ...
-
-# Host-side egress proxy with allowlist and host-injected credentials
-./forkbox proxy --listen 127.0.0.1:8080 --allow api.example.com --inject api.example.com:Authorization:"Bearer secret"
-make demo-stage6
+./forkbox vm mem <pid1> <pid2>
 ```
 
-Build the static Linux `x86_64` guest agent binary (`cmd/forkbox-agent`) for inclusion in your guest initramfs with `make build-agent`. Without `/dev/kvm`, `forkbox vm run` and `forkbox vm boot` exit cleanly with code `1`.
+### 4. Standalone Egress Proxy
 
-### Benchmarks & Evaluation
+```bash
+./forkbox proxy \
+  --listen 127.0.0.1:8080 \
+  --allow api.openai.com,*.github.com \
+  --inject api.openai.com:Authorization:"Bearer $OPENAI_API_KEY" \
+  --max-bytes 10485760
+```
 
-All benchmark subcommands output CSV with `min_us`, `p50_us`, `p95_us`, `max_us`, and `mean_us` (default `n=50`):
+---
 
-- `forkbox bench [n]` — baseline fork+exec of `/bin/true`
-- `forkbox bench-container [n]` — container cold start of `/bin/true`
-- `forkbox bench-pause [n]` — pause and resume latency on a sleeping container
-- `make eval` (`forkbox eval`) — full Stage 7 suite generating CSVs, SVG charts (`docs/charts/`), and [docs/evaluation.md](docs/evaluation.md)
+## Benchmarks & Documentation
+
+- **[docs/evaluation.md](docs/evaluation.md)** — Host-labeled latency (`p50`/`p95`/`p99`), `1/8/32/64` fork scaling, idle-state memory cost, I/O throughput, trusted-path LOC breakdown, live isolation checks, and SVG charts (`docs/charts/`).
+- **[docs/architecture.md](docs/architecture.md)** — Package map, 64-bit guest physical memory layout, virtio-mmio slots, and `v1` snapshot format.
+- **[SECURITY.md](SECURITY.md)** — Threat model, defense-in-depth layers, and known limitations.
+- **[CONTRIBUTING.md](CONTRIBUTING.md)** — Local dev workflow, testing checklist, and design principles.
 
 ## License
 
@@ -120,4 +144,4 @@ All benchmark subcommands output CSV with `min_us`, `p50_us`, `p95_us`, `max_us`
 
 ## Author
 
-Joseph Sackitey — Computer Science and Physics.
+Joseph Sackitey

@@ -1,6 +1,6 @@
 {
   "host": {
-    "timestamp": "2026-12-29T02:18:50Z",
+    "timestamp": "2026-12-29T02:35:22Z",
     "os": "linux",
     "arch": "arm64",
     "kernel": "7.0.14-linuxkit",
@@ -16,140 +16,140 @@
     {
       "Operation": "exec-true",
       "N": 25,
-      "Min": 157708,
-      "P50": 201167,
-      "P95": 240542,
-      "P99": 855500,
-      "Max": 855500,
-      "Mean": 223141
+      "Min": 187500,
+      "P50": 225875,
+      "P95": 317042,
+      "P99": 1402500,
+      "Max": 1402500,
+      "Mean": 276216
     },
     {
       "Operation": "container-cold-start",
       "N": 20,
-      "Min": 3555167,
-      "P50": 3974667,
-      "P95": 5165750,
-      "P99": 10409834,
-      "Max": 10409834,
-      "Mean": 4372470
+      "Min": 3629791,
+      "P50": 4066459,
+      "P95": 4864791,
+      "P99": 5089000,
+      "Max": 5089000,
+      "Mean": 4148754
     },
     {
       "Operation": "container-pause",
       "N": 20,
-      "Min": 70541,
-      "P50": 5671375,
-      "P95": 6150291,
-      "P99": 6174458,
-      "Max": 6174458,
-      "Mean": 4943424
+      "Min": 97125,
+      "P50": 5933791,
+      "P95": 6238083,
+      "P99": 6319125,
+      "Max": 6319125,
+      "Mean": 5598820
     },
     {
       "Operation": "container-resume",
       "N": 20,
-      "Min": 63916,
-      "P50": 82083,
-      "P95": 125000,
-      "P99": 126750,
-      "Max": 126750,
-      "Mean": 88456
+      "Min": 70458,
+      "P50": 95500,
+      "P95": 141083,
+      "P99": 191583,
+      "Max": 191583,
+      "Mean": 102421
     },
     {
       "Operation": "syscall-1k-getpid",
       "N": 25,
-      "Min": 182667,
-      "P50": 199292,
-      "P95": 203750,
-      "P99": 205500,
-      "Max": 205500,
-      "Mean": 194030
+      "Min": 198792,
+      "P50": 199667,
+      "P95": 215834,
+      "P99": 224708,
+      "Max": 224708,
+      "Mean": 203236
     },
     {
       "Operation": "io-open-read-write-4k",
       "N": 25,
-      "Min": 14542,
-      "P50": 15000,
-      "P95": 26208,
-      "P99": 30833,
-      "Max": 30833,
-      "Mean": 16868
+      "Min": 15709,
+      "P50": 16292,
+      "P95": 31958,
+      "P99": 33459,
+      "Max": 33459,
+      "Mean": 18980
     },
     {
       "Operation": "fs-100-stat",
       "N": 25,
-      "Min": 75875,
-      "P50": 96167,
-      "P95": 113541,
-      "P99": 114292,
-      "Max": 114292,
-      "Mean": 95163
+      "Min": 68375,
+      "P50": 72958,
+      "P95": 100500,
+      "P99": 140166,
+      "Max": 140166,
+      "Mean": 77543
     },
     {
       "Operation": "sandbox-exec-true",
       "N": 20,
-      "Min": 250000,
-      "P50": 271084,
-      "P95": 313750,
-      "P99": 321291,
-      "Max": 321291,
-      "Mean": 276200
+      "Min": 253542,
+      "P50": 285167,
+      "P95": 361542,
+      "P99": 384459,
+      "Max": 384459,
+      "Mean": 295006
     }
   ],
   "fork_scaling": [
     {
       "count": 1,
-      "total_ms": 0.534,
-      "per_fork_ms": 0.534,
-      "avg_rss_kb": 12576,
-      "avg_pss_kb": 12078,
+      "total_ms": 0.566,
+      "per_fork_ms": 0.566,
+      "avg_rss_kb": 12584,
+      "avg_pss_kb": 12086,
       "avg_shared_kb": 992,
-      "avg_private_kb": 11584,
+      "avg_private_kb": 11592,
       "avg_disk_bytes": 42
     },
     {
       "count": 8,
-      "total_ms": 1.868,
-      "per_fork_ms": 0.2335,
-      "avg_rss_kb": 15206,
-      "avg_pss_kb": 14708,
+      "total_ms": 1.732,
+      "per_fork_ms": 0.2165,
+      "avg_rss_kb": 15336,
+      "avg_pss_kb": 14838,
       "avg_shared_kb": 992,
-      "avg_private_kb": 14214,
+      "avg_private_kb": 14344,
       "avg_disk_bytes": 42
     },
     {
       "count": 32,
-      "total_ms": 4.987,
-      "per_fork_ms": 0.15584375,
-      "avg_rss_kb": 15282,
-      "avg_pss_kb": 14784,
+      "total_ms": 5.593,
+      "per_fork_ms": 0.17478125,
+      "avg_rss_kb": 15586,
+      "avg_pss_kb": 15088,
       "avg_shared_kb": 992,
-      "avg_private_kb": 14290,
+      "avg_private_kb": 14594,
       "avg_disk_bytes": 42
     },
     {
       "count": 64,
-      "total_ms": 9.225,
-      "per_fork_ms": 0.144140625,
-      "avg_rss_kb": 15621,
-      "avg_pss_kb": 15123,
+      "total_ms": 9.929,
+      "per_fork_ms": 0.155140625,
+      "avg_rss_kb": 15929,
+      "avg_pss_kb": 15431,
       "avg_shared_kb": 992,
-      "avg_private_kb": 14629,
+      "avg_private_kb": 14937,
       "avg_disk_bytes": 42
     }
   ],
   "idle_costs": [
     {
       "state": "running",
-      "rss_kb": 12568,
-      "pss_kb": 12070,
-      "private_kb": 11576,
+      "rss_kb": 12572,
+      "pss_kb": 12074,
+      "private_kb": 11580,
       "wake_us": 0,
       "notes": "active sandbox ready for immediate exec"
     },
     {
       "state": "paused",
-      "rss_kb": 12568,
-      "pss_kb": 12070,
-      "private_kb": 11576,
+      "rss_kb": 12572,
+      "pss_kb": 12074,
+      "private_kb": 11580,
       "wake_us": 0,
       "notes": "pause took 0us; RAM retained"
     },
@@ -158,22 +158,22 @@
       "rss_kb": 0,
       "pss_kb": 0,
       "private_kb": 0,
-      "wake_us": 302,
-      "notes": "hibernate (snapshot+kill) took 176us; 0 host process RAM"
+      "wake_us": 310,
+      "notes": "hibernate (snapshot+kill) took 196us; 0 host process RAM"
     }
   ],
   "throughput": [
     {
       "operation": "seq-write-sync",
       "bytes": 8388608,
-      "duration_ms": 18.454,
-      "mib_per_sec": 433.49078260421
+      "duration_ms": 15.325,
+      "mib_per_sec": 522.0114956066534
     },
     {
       "operation": "seq-read",
       "bytes": 8388608,
-      "duration_ms": 0.677,
-      "mib_per_sec": 11804.493970854704
+      "duration_ms": 0.883,
+      "mib_per_sec": 9058.319726982243
     }
   ],
   "security": {
@@ -220,16 +220,16 @@
       },
       {
         "package": "cmd/forkbox",
-        "files": 1,
-        "code_loc": 1204
+        "files": 2,
+        "code_loc": 1381
       },
       {
         "package": "cmd/forkbox-agent",
         "files": 1,
-        "code_loc": 123
+        "code_loc": 130
       }
     ],
-    "total_trusted_loc": 7472,
+    "total_trusted_loc": 7656,
     "escape_checks": [
       {
         "name": "egress-block-cloud-metadata",

@@ -1,9 +1,9 @@
 operation,n,min_us,p50_us,p95_us,p99_us,max_us,mean_us
-exec-true,25,157,201,240,855,855,223
-container-cold-start,20,3555,3974,5165,10409,10409,4372
-container-pause,20,70,5671,6150,6174,6174,4943
-container-resume,20,63,82,125,126,126,88
-syscall-1k-getpid,25,182,199,203,205,205,194
-io-open-read-write-4k,25,14,15,26,30,30,16
-fs-100-stat,25,75,96,113,114,114,95
-sandbox-exec-true,20,250,271,313,321,321,276
+exec-true,25,187,225,317,1402,1402,276
+container-cold-start,20,3629,4066,4864,5089,5089,4148
+container-pause,20,97,5933,6238,6319,6319,5598
+container-resume,20,70,95,141,191,191,102
+syscall-1k-getpid,25,198,199,215,224,224,203
+io-open-read-write-4k,25,15,16,31,33,33,18
+fs-100-stat,25,68,72,100,140,140,77
+sandbox-exec-true,20,253,285,361,384,384,295

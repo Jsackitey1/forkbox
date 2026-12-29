@@ -15,12 +15,12 @@ import (
 
 // Virtio-vsock constants (Virtio 1.2 §5.10).
 const (
-	VsockHostCID        uint64 = 2
-	DefaultGuestCID     uint64 = 3
-	VsockHdrSize               = 44
-	vsockQueueSize      uint16 = 128
-	vsockBufAlloc       uint32 = 64 * 1024
-	vsockMaxPayloadChunk       = 4096 - VsockHdrSize
+	VsockHostCID         uint64 = 2
+	DefaultGuestCID      uint64 = 3
+	VsockHdrSize                = 44
+	vsockQueueSize       uint16 = 128
+	vsockBufAlloc        uint32 = 64 * 1024
+	vsockMaxPayloadChunk        = 4096 - VsockHdrSize
 
 	vsockQueueRX    = 0
 	vsockQueueTX    = 1

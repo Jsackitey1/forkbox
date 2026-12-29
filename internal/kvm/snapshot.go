@@ -227,8 +227,8 @@ type RestoreConfig struct {
 	CtlSocket   string       // optional VMM control socket for pause/resume/snapshot
 	EgressProxy *proxy.Proxy // optional host egress proxy attached on vsock port 5001
 	GuestCID    uint64       // unique guest CID for this clone (defaults to DefaultGuestCID)
-	DiskBase    string // override base disk path (defaults to manifest.DiskPath)
-	DiskOverlay string // per-fork CoW disk overlay file path
+	DiskBase    string       // override base disk path (defaults to manifest.DiskPath)
+	DiskOverlay string       // per-fork CoW disk overlay file path
 	Out         io.Writer
 	In          io.Reader
 }

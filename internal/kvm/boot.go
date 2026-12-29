@@ -5,7 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"syscall"
+
+	"github.com/Jsackitey1/forkbox/internal/agent"
+	"github.com/Jsackitey1/forkbox/internal/virtio"
 )
 
 // DefaultLinuxMemorySize is the default guest RAM for `forkbox vm boot` (128 MiB).
@@ -56,14 +60,19 @@ const (
 	serialIRQ = 4 // COM1 is ISA IRQ 4
 )
 
-// LinuxConfig configures a Stage 3 Linux microVM boot.
+// LinuxConfig configures a Stage 3/4 Linux microVM boot.
 type LinuxConfig struct {
-	Kernel     []byte
-	Initrd     []byte
-	Cmdline    string
-	MemorySize int
-	Out        io.Writer
-	In         io.Reader // optional: when non-nil, bytes are fed into COM1 RX
+	Kernel       []byte
+	Initrd       []byte
+	Cmdline      string
+	MemorySize   int
+	DiskPath     string // optional backing file for virtio-blk
+	DiskReadOnly bool
+	DisableRNG   bool   // when false (default), attaches virtio-rng
+	VsockSocket  string // optional host Unix socket bridging to guest AF_VSOCK agent
+	GuestCID     uint64 // defaults to virtio.DefaultGuestCID (3)
+	Out          io.Writer
+	In           io.Reader // optional: when non-nil, bytes are fed into COM1 RX
 }
 
 // bzImageInfo holds parsed metadata from a Linux x86 bzImage header.
@@ -270,9 +279,10 @@ func handleLinuxIO(serial *Serial, exit Exit) (shutdown bool, err error) {
 }
 
 // RunLinux executes a Linux guest until it halts, shuts down, or
-// triggers a keyboard controller reset (reboot=k). If in is non-nil,
-// host input is forwarded to COM1 RX with IRQ 4 notifications.
-func (v *VCPU) RunLinux(vm *VM, out io.Writer, in io.Reader) (Exit, error) {
+// triggers a keyboard controller reset (reboot=k). If bus is non-nil,
+// MMIO exits are routed to attached virtio-mmio devices. If in is
+// non-nil, host input is forwarded to COM1 RX with IRQ 4 notifications.
+func (v *VCPU) RunLinux(vm *VM, bus *virtio.Bus, out io.Writer, in io.Reader) (Exit, error) {
 	serial := &Serial{
 		Out: out,
 		OnIRQ: func() {
@@ -325,15 +335,19 @@ func (v *VCPU) RunLinux(vm *VM, out io.Writer, in io.Reader) (Exit, error) {
 				return Exit{Reason: ExitShutdown}, nil
 			}
 		case ExitMMIO:
-			// Unmapped MMIO probes during early boot return all-ones on reads.
-			if !exit.MMIOWrite {
-				off := uint64(runUnionOffset + 8)
-				n := uint64(exit.MMIOLen)
-				if n > 8 {
-					n = 8
-				}
-				for i := uint64(0); i < n && off+i < uint64(len(v.run)); i++ {
-					v.run[off+i] = 0xFF
+			off := uint64(runUnionOffset + 8)
+			n := uint64(exit.MMIOLen)
+			if n > 8 {
+				n = 8
+			}
+			if off+n <= uint64(len(v.run)) {
+				data := v.run[off : off+n]
+				handled := bus != nil && bus.HandleMMIO(exit.MMIOAddr, data, exit.MMIOWrite)
+				if !handled && !exit.MMIOWrite {
+					// Unmapped MMIO probes during early boot return all-ones on reads.
+					for i := range data {
+						data[i] = 0xFF
+					}
 				}
 			}
 		case ExitFailEntry:
@@ -381,6 +395,37 @@ func BootLinux(cfg LinuxConfig) (Exit, error) {
 		return Exit{}, err
 	}
 
+	// Stage 4: attach virtio-mmio devices and advertise them on the
+	// Linux kernel command line (virtio_mmio.device=4K@0x...:irq).
+	bus := virtio.NewBus(vm.Memory, func(irq uint32) {
+		_ = vm.PulseIRQ(irq)
+	})
+	if !cfg.DisableRNG {
+		bus.Add(virtio.NewRNG())
+	}
+	if cfg.DiskPath != "" {
+		blk, f, err := virtio.OpenBlkFile(cfg.DiskPath, cfg.DiskReadOnly)
+		if err != nil {
+			return Exit{}, fmt.Errorf("virtio-blk %s: %w", cfg.DiskPath, err)
+		}
+		defer f.Close()
+		bus.Add(blk)
+	}
+	if cfg.VsockSocket != "" || cfg.GuestCID != 0 {
+		vs := virtio.NewVsock(cfg.GuestCID)
+		vs.Transport = bus.Add(vs)
+		if cfg.VsockSocket != "" {
+			cleanup, err := vs.ServeUnixBridge(cfg.VsockSocket, agent.DefaultPort)
+			if err != nil {
+				return Exit{}, err
+			}
+			defer cleanup()
+		}
+	}
+	if extra := bus.KernelCmdlineArgs(); extra != "" {
+		cmdline = strings.TrimSpace(cmdline + " " + extra)
+	}
+
 	loaded, err := loadLinux(vm.Memory, cfg.Kernel, cfg.Initrd, cmdline)
 	if err != nil {
 		return Exit{}, err
@@ -399,5 +444,5 @@ func BootLinux(cfg LinuxConfig) (Exit, error) {
 		return Exit{}, err
 	}
 
-	return vcpu.RunLinux(vm, cfg.Out, cfg.In)
+	return vcpu.RunLinux(vm, bus, cfg.Out, cfg.In)
 }

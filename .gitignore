@@ -1,4 +1,5 @@
 /forkbox
+/forkbox-agent
 *.test
 forkbox-checkpoint-*
 PLAN.md

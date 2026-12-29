@@ -10,11 +10,13 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"strconv"
 	"time"
 
+	"github.com/Jsackitey1/forkbox/internal/agent"
 	"github.com/Jsackitey1/forkbox/internal/bench"
 	"github.com/Jsackitey1/forkbox/internal/container"
 	"github.com/Jsackitey1/forkbox/internal/hostprobe"
@@ -218,12 +220,11 @@ func main() {
 			os.Exit(1)
 		}
 	case "vm":
-		// Stage 3: run a flat binary guest (`vm run`) or boot a Linux
-		// bzImage (`vm boot`) in a minimal KVM VM. Serial output goes
-		// to stdout; the stopping exit is reported on stderr so guest
-		// output stays clean.
+		// Stage 3/4: run a flat binary guest (`vm run`), boot a Linux
+		// microVM with virtio-mmio devices (`vm boot`), or control the
+		// guest agent over vsock (`vm exec`, `vm health`, `vm push`, `vm pull`).
 		if len(os.Args) < 3 {
-			fmt.Fprintln(os.Stderr, "usage: forkbox vm run IMAGE | forkbox vm boot --kernel BZIMAGE [--initrd FILE] [--cmdline STR] [--memory-mb N]")
+			fmt.Fprintln(os.Stderr, "usage: forkbox vm run IMAGE | vm boot --kernel BZIMAGE [--initrd FILE] [--disk FILE] [--disk-ro] [--vsock-sock PATH] [--cmdline STR] [--memory-mb N] | vm exec --socket PATH -- CMD [ARGS...] | vm health --socket PATH | vm push --socket PATH LOCAL REMOTE | vm pull --socket PATH REMOTE LOCAL")
 			os.Exit(2)
 		}
 		switch os.Args[2] {
@@ -263,20 +264,109 @@ func main() {
 				}
 			}
 			exit, err := kvm.BootLinux(kvm.LinuxConfig{
-				Kernel:     kernel,
-				Initrd:     initrd,
-				Cmdline:    opts.Cmdline,
-				MemorySize: opts.MemoryMB << 20,
-				Out:        os.Stdout,
-				In:         os.Stdin,
+				Kernel:       kernel,
+				Initrd:       initrd,
+				Cmdline:      opts.Cmdline,
+				MemorySize:   opts.MemoryMB << 20,
+				DiskPath:     opts.DiskPath,
+				DiskReadOnly: opts.DiskReadOnly,
+				VsockSocket:  opts.VsockSocket,
+				GuestCID:     opts.GuestCID,
+				Out:          os.Stdout,
+				In:           os.Stdin,
 			})
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "vm:", err)
 				os.Exit(1)
 			}
 			fmt.Fprintf(os.Stderr, "vm: guest stopped: %s\n", exit.Reason)
+		case "exec":
+			sock, cmdArgs, err := parseVMExec(os.Args[3:])
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+			conn, err := net.DialTimeout("unix", sock, 5*time.Second)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "vm exec:", err)
+				os.Exit(1)
+			}
+			defer conn.Close()
+			resp, err := agent.NewClient(conn).Exec(cmdArgs[0], cmdArgs[1:]...)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "vm exec:", err)
+				os.Exit(1)
+			}
+			_, _ = os.Stdout.Write(resp.Stdout)
+			_, _ = os.Stderr.Write(resp.Stderr)
+			if resp.ExitCode != 0 {
+				os.Exit(resp.ExitCode)
+			}
+		case "health":
+			sock, rest, err := parseVMSocketFlag("health", os.Args[3:])
+			if err != nil || len(rest) != 0 {
+				fmt.Fprintln(os.Stderr, "usage: forkbox vm health --socket PATH")
+				os.Exit(2)
+			}
+			conn, err := net.DialTimeout("unix", sock, 5*time.Second)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "vm health:", err)
+				os.Exit(1)
+			}
+			defer conn.Close()
+			h, err := agent.NewClient(conn).Health()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "vm health:", err)
+				os.Exit(1)
+			}
+			fmt.Printf("pid=%d hostname=%s uptime_s=%.2f active_execs=%d idle=%v\n",
+				h.PID, h.Hostname, h.UptimeSec, h.ActiveExecs, h.Idle)
+		case "push":
+			sock, rest, err := parseVMSocketFlag("push", os.Args[3:])
+			if err != nil || len(rest) != 2 {
+				fmt.Fprintln(os.Stderr, "usage: forkbox vm push --socket PATH LOCAL REMOTE")
+				os.Exit(2)
+			}
+			data, err := os.ReadFile(rest[0])
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "vm push:", err)
+				os.Exit(1)
+			}
+			conn, err := net.DialTimeout("unix", sock, 5*time.Second)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "vm push:", err)
+				os.Exit(1)
+			}
+			defer conn.Close()
+			if err := agent.NewClient(conn).WriteFile(rest[1], data, 0o644); err != nil {
+				fmt.Fprintln(os.Stderr, "vm push:", err)
+				os.Exit(1)
+			}
+			fmt.Printf("pushed=%s bytes=%d\n", rest[1], len(data))
+		case "pull":
+			sock, rest, err := parseVMSocketFlag("pull", os.Args[3:])
+			if err != nil || len(rest) != 2 {
+				fmt.Fprintln(os.Stderr, "usage: forkbox vm pull --socket PATH REMOTE LOCAL")
+				os.Exit(2)
+			}
+			conn, err := net.DialTimeout("unix", sock, 5*time.Second)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "vm pull:", err)
+				os.Exit(1)
+			}
+			defer conn.Close()
+			data, err := agent.NewClient(conn).ReadFile(rest[0])
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "vm pull:", err)
+				os.Exit(1)
+			}
+			if err := os.WriteFile(rest[1], data, 0o644); err != nil {
+				fmt.Fprintln(os.Stderr, "vm pull:", err)
+				os.Exit(1)
+			}
+			fmt.Printf("pulled=%s bytes=%d\n", rest[1], len(data))
 		default:
-			fmt.Fprintln(os.Stderr, "usage: forkbox vm run IMAGE | forkbox vm boot --kernel BZIMAGE [--initrd FILE] [--cmdline STR] [--memory-mb N]")
+			fmt.Fprintln(os.Stderr, "usage: forkbox vm run IMAGE | vm boot --kernel BZIMAGE [--initrd FILE] [--disk FILE] [--disk-ro] [--vsock-sock PATH] [--cmdline STR] [--memory-mb N] | vm exec --socket PATH -- CMD [ARGS...] | vm health --socket PATH | vm push --socket PATH LOCAL REMOTE | vm pull --socket PATH REMOTE LOCAL")
 			os.Exit(2)
 		}
 	default:
@@ -342,10 +432,14 @@ func parseRun(args []string) (container.Config, bool, string, error) {
 }
 
 type vmBootOpts struct {
-	KernelPath string
-	InitrdPath string
-	Cmdline    string
-	MemoryMB   int
+	KernelPath   string
+	InitrdPath   string
+	DiskPath     string
+	DiskReadOnly bool
+	VsockSocket  string
+	GuestCID     uint64
+	Cmdline      string
+	MemoryMB     int
 }
 
 func parseVMBoot(args []string) (vmBootOpts, error) {
@@ -365,6 +459,27 @@ func parseVMBoot(args []string) (vmBootOpts, error) {
 				return opts, fmt.Errorf("vm boot: --initrd needs a file path")
 			}
 			opts.InitrdPath, i = args[i+1], i+1
+		case "--disk":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm boot: --disk needs a file path")
+			}
+			opts.DiskPath, i = args[i+1], i+1
+		case "--disk-ro":
+			opts.DiskReadOnly = true
+		case "--vsock-sock":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm boot: --vsock-sock needs a socket path")
+			}
+			opts.VsockSocket, i = args[i+1], i+1
+		case "--cid":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm boot: --cid needs a number")
+			}
+			v, err := strconv.ParseUint(args[i+1], 10, 64)
+			if err != nil || v < 3 {
+				return opts, fmt.Errorf("vm boot: --cid must be an integer >= 3")
+			}
+			opts.GuestCID, i = v, i+1
 		case "--cmdline":
 			if i+1 >= len(args) {
 				return opts, fmt.Errorf("vm boot: --cmdline needs a string")
@@ -387,6 +502,40 @@ func parseVMBoot(args []string) (vmBootOpts, error) {
 		return opts, fmt.Errorf("vm boot: --kernel is required")
 	}
 	return opts, nil
+}
+
+func parseVMSocketFlag(subcmd string, args []string) (string, []string, error) {
+	sock := ""
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			rest = append(rest, args[i+1:]...)
+			break
+		}
+		if args[i] == "--socket" {
+			if i+1 >= len(args) {
+				return "", nil, fmt.Errorf("vm %s: --socket needs a path", subcmd)
+			}
+			sock, i = args[i+1], i+1
+			continue
+		}
+		rest = append(rest, args[i])
+	}
+	if sock == "" {
+		return "", nil, fmt.Errorf("vm %s: --socket is required", subcmd)
+	}
+	return sock, rest, nil
+}
+
+func parseVMExec(args []string) (string, []string, error) {
+	sock, cmd, err := parseVMSocketFlag("exec", args)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(cmd) == 0 {
+		return "", nil, fmt.Errorf("vm exec: command is required")
+	}
+	return sock, cmd, nil
 }
 
 // benchPause times pause and resume separately on one sleeping

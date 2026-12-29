@@ -70,23 +70,30 @@ Detached container state and logs are stored under `$FORKBOX_STATE_DIR` (default
 
 > **Checkpoint note:** Without CRIU, `checkpoint` captures the container configuration, environment, process tree, and raw `/proc` snapshots (`status`, `cmdline`, `environ`, `maps`, `stat`, `exe`, `cwd`, and open `fd` targets). Memory and register state are not captured (`memory_restored=false`), and `restore` relaunches the recorded workload in a fresh container.
 
-### Minimal KVM VMM
+### Minimal KVM VMM & Virtio Control
 
-Run a flat 16-bit real-mode binary guest or boot a 64-bit Linux `bzImage` with a BusyBox initramfs on a Linux `x86_64` host with `/dev/kvm` (COM1 serial I/O is wired to stdin/stdout):
+Run a flat 16-bit real-mode binary guest or boot a 64-bit Linux `bzImage` with `virtio-mmio` devices (`virtio-rng`, `virtio-blk`, `virtio-vsock`) on a Linux `x86_64` host with `/dev/kvm`:
 
 ```bash
 # 22-byte flat binary smoke test
 ./forkbox vm run guest/hello.bin
 
-# Direct 64-bit Linux kernel boot to serial console
+# Direct 64-bit Linux kernel boot with virtio-blk + virtio-vsock guest agent bridge
 ./forkbox vm boot \
   --kernel /path/to/bzImage \
   --initrd /path/to/initramfs.cpio.gz \
-  --cmdline "console=ttyS0 earlyprintk=serial,ttyS0,115200 reboot=k panic=1 pci=off rdinit=/bin/sh" \
+  --disk /path/to/rootfs.img \
+  --vsock-sock /tmp/forkbox-vm.sock \
   --memory-mb 128
+
+# Control the guest agent over vsock (no guest NIC required)
+./forkbox vm health --socket /tmp/forkbox-vm.sock
+./forkbox vm exec --socket /tmp/forkbox-vm.sock -- uname -a
+./forkbox vm push --socket /tmp/forkbox-vm.sock ./local.txt /tmp/remote.txt
+./forkbox vm pull --socket /tmp/forkbox-vm.sock /tmp/remote.txt ./downloaded.txt
 ```
 
-Without `/dev/kvm`, `forkbox vm run` and `forkbox vm boot` exit cleanly with code `1`. To rebuild `guest/hello.bin` from `guest/hello.S`, see the assembler commands in the header of `guest/hello.S`.
+Build the static Linux `x86_64` guest agent binary (`cmd/forkbox-agent`) for inclusion in your guest initramfs with `make build-agent`. Without `/dev/kvm`, `forkbox vm run` and `forkbox vm boot` exit cleanly with code `1`.
 
 ### Benchmarks
 

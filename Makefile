@@ -23,7 +23,7 @@ DOCKER_RUN = docker run --rm --privileged --cgroupns=private \
 	-w /workspace \
 	$(IMAGE)
 
-.PHONY: help dev-build shell build vet test probe bench bench-container bench-pause demo-stage1 demo-stage2 clean
+.PHONY: help dev-build shell build build-agent vet test probe bench bench-container bench-pause demo-stage1 demo-stage2 clean
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -41,6 +41,9 @@ shell: ## Open an interactive Linux shell inside the dev container
 
 build: ## Build the Linux ./forkbox binary inside the dev container
 	$(DOCKER_RUN) go build -o /workspace/forkbox ./cmd/forkbox
+
+build-agent: ## Build the static Linux x86_64 guest agent binary (./forkbox-agent)
+	$(DOCKER_RUN) env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /workspace/forkbox-agent ./cmd/forkbox-agent
 
 vet: ## Run go vet inside the dev container
 	$(DOCKER_RUN) go vet ./...
@@ -94,5 +97,5 @@ demo-stage2: build ## Run Stage 2 detached lifecycle demo (start, pause, checkpo
 		./forkbox kill demo2; \
 		rm -rf /tmp/fb-demo-state /tmp/fb-demo-ckpt'
 
-clean: ## Remove built binary and local checkpoint dirs
-	rm -rf forkbox forkbox-checkpoint-*
+clean: ## Remove built binaries and local checkpoint dirs
+	rm -rf forkbox forkbox-agent forkbox-checkpoint-*

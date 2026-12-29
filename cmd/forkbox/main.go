@@ -9,10 +9,12 @@
 package main
 
 import (
+	"crypto/rand"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -271,6 +273,7 @@ func main() {
 				DiskPath:     opts.DiskPath,
 				DiskReadOnly: opts.DiskReadOnly,
 				VsockSocket:  opts.VsockSocket,
+				CtlSocket:    opts.CtlSocket,
 				GuestCID:     opts.GuestCID,
 				Out:          os.Stdout,
 				In:           os.Stdin,
@@ -280,6 +283,158 @@ func main() {
 				os.Exit(1)
 			}
 			fmt.Fprintf(os.Stderr, "vm: guest stopped: %s\n", exit.Reason)
+		case "pause", "resume":
+			ctlSock, rest, err := parseVMCtlFlag(os.Args[2], os.Args[3:])
+			if err != nil || len(rest) != 0 {
+				fmt.Fprintf(os.Stderr, "usage: forkbox vm %s --ctl PATH\n", os.Args[2])
+				os.Exit(2)
+			}
+			resp, err := kvm.SendVMCtl(ctlSock, kvm.VMCtlRequest{Op: os.Args[2]})
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "vm %s: %v\n", os.Args[2], err)
+				os.Exit(1)
+			}
+			fmt.Printf("pid=%d paused=%v\n", resp.PID, resp.Paused)
+		case "snapshot":
+			opts, err := parseVMSnapshot(os.Args[3:])
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+			resp, err := kvm.SendVMCtl(opts.CtlSocket, kvm.VMCtlRequest{
+				Op:          "snapshot",
+				OutDir:      opts.OutDir,
+				LeavePaused: opts.LeavePaused,
+			})
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "vm snapshot:", err)
+				os.Exit(1)
+			}
+			fmt.Printf("snapshot=%s memory_bytes=%d sha256=%s paused=%v\n",
+				resp.SnapshotDir, resp.MemoryBytes, resp.MemorySHA256, resp.Paused)
+		case "restore":
+			opts, err := parseVMRestore(os.Args[3:])
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+			exit, err := kvm.RestoreVM(kvm.RestoreConfig{
+				SnapshotDir: opts.SnapshotDir,
+				VsockSocket: opts.VsockSocket,
+				CtlSocket:   opts.CtlSocket,
+				GuestCID:    opts.GuestCID,
+				DiskBase:    opts.DiskBase,
+				DiskOverlay: opts.DiskOverlay,
+				Out:         os.Stdout,
+				In:          os.Stdin,
+			})
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "vm restore:", err)
+				os.Exit(1)
+			}
+			fmt.Fprintf(os.Stderr, "vm: guest stopped: %s\n", exit.Reason)
+		case "fork":
+			opts, err := parseVMFork(os.Args[3:])
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+			if err := os.MkdirAll(opts.OutDir, 0o755); err != nil {
+				fmt.Fprintln(os.Stderr, "vm fork:", err)
+				os.Exit(1)
+			}
+			exe, err := os.Executable()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "vm fork:", err)
+				os.Exit(1)
+			}
+			for i := 0; i < opts.Count; i++ {
+				cid := opts.StartCID + uint64(i)
+				prefix := filepath.Join(opts.OutDir, fmt.Sprintf("fork-%d", i))
+				vsockPath := prefix + ".sock"
+				ctlPath := prefix + ".ctl"
+				overlayPath := prefix + ".overlay"
+				logPath := prefix + ".log"
+
+				logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+				if err != nil {
+					fmt.Fprintln(os.Stderr, "vm fork:", err)
+					os.Exit(1)
+				}
+				args := []string{
+					"vm", "restore", opts.SnapshotDir,
+					"--vsock-sock", vsockPath,
+					"--ctl-sock", ctlPath,
+					"--cid", strconv.FormatUint(cid, 10),
+					"--disk-overlay", overlayPath,
+				}
+				cmd := exec.Command(exe, args...)
+				cmd.Stdout = logFile
+				cmd.Stderr = logFile
+				if err := cmd.Start(); err != nil {
+					logFile.Close()
+					fmt.Fprintf(os.Stderr, "vm fork %d: %v\n", i, err)
+					os.Exit(1)
+				}
+				logFile.Close()
+				fmt.Printf("fork=%d pid=%d cid=%d vsock=%s ctl=%s overlay=%s log=%s\n",
+					i, cmd.Process.Pid, cid, vsockPath, ctlPath, overlayPath, logPath)
+			}
+		case "reseed":
+			opts, err := parseVMReseed(os.Args[3:])
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+			entropy := make([]byte, 64)
+			if _, err := rand.Read(entropy); err != nil {
+				fmt.Fprintln(os.Stderr, "vm reseed:", err)
+				os.Exit(1)
+			}
+			var unixNano int64
+			if opts.SyncClock {
+				unixNano = time.Now().UnixNano()
+			}
+			conn, err := net.DialTimeout("unix", opts.Socket, 5*time.Second)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "vm reseed:", err)
+				os.Exit(1)
+			}
+			defer conn.Close()
+			if err := agent.NewClient(conn).Reseed(opts.Hostname, entropy, unixNano); err != nil {
+				fmt.Fprintln(os.Stderr, "vm reseed:", err)
+				os.Exit(1)
+			}
+			fmt.Printf("reseeded entropy_bytes=%d hostname=%q clock_synced=%v\n",
+				len(entropy), opts.Hostname, opts.SyncClock)
+		case "mem":
+			if len(os.Args) < 4 {
+				fmt.Fprintln(os.Stderr, "usage: forkbox vm mem PID [PID...]")
+				os.Exit(2)
+			}
+			var totalRSS, totalPSS, totalShared, totalPrivate uint64
+			for _, arg := range os.Args[3:] {
+				pid, err := strconv.Atoi(arg)
+				if err != nil || pid <= 0 {
+					fmt.Fprintf(os.Stderr, "vm mem: invalid pid %q\n", arg)
+					os.Exit(2)
+				}
+				m, err := kvm.ReadProcMemory(pid)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "vm mem pid %d: %v\n", pid, err)
+					os.Exit(1)
+				}
+				totalRSS += m.RssKB
+				totalPSS += m.PssKB
+				totalShared += m.SharedKB()
+				totalPrivate += m.PrivateKB()
+				fmt.Printf("pid=%d rss_kb=%d pss_kb=%d shared_kb=%d private_kb=%d\n",
+					m.PID, m.RssKB, m.PssKB, m.SharedKB(), m.PrivateKB())
+			}
+			if len(os.Args) > 4 {
+				fmt.Printf("total count=%d rss_kb=%d pss_kb=%d shared_kb=%d private_kb=%d\n",
+					len(os.Args)-3, totalRSS, totalPSS, totalShared, totalPrivate)
+			}
 		case "exec":
 			sock, cmdArgs, err := parseVMExec(os.Args[3:])
 			if err != nil {
@@ -437,6 +592,7 @@ type vmBootOpts struct {
 	DiskPath     string
 	DiskReadOnly bool
 	VsockSocket  string
+	CtlSocket    string
 	GuestCID     uint64
 	Cmdline      string
 	MemoryMB     int
@@ -471,6 +627,11 @@ func parseVMBoot(args []string) (vmBootOpts, error) {
 				return opts, fmt.Errorf("vm boot: --vsock-sock needs a socket path")
 			}
 			opts.VsockSocket, i = args[i+1], i+1
+		case "--ctl-sock":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm boot: --ctl-sock needs a socket path")
+			}
+			opts.CtlSocket, i = args[i+1], i+1
 		case "--cid":
 			if i+1 >= len(args) {
 				return opts, fmt.Errorf("vm boot: --cid needs a number")
@@ -500,6 +661,192 @@ func parseVMBoot(args []string) (vmBootOpts, error) {
 	}
 	if opts.KernelPath == "" {
 		return opts, fmt.Errorf("vm boot: --kernel is required")
+	}
+	return opts, nil
+}
+
+func parseVMCtlFlag(subcmd string, args []string) (string, []string, error) {
+	ctl := ""
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--ctl" {
+			if i+1 >= len(args) {
+				return "", nil, fmt.Errorf("vm %s: --ctl needs a path", subcmd)
+			}
+			ctl, i = args[i+1], i+1
+			continue
+		}
+		rest = append(rest, args[i])
+	}
+	if ctl == "" {
+		return "", nil, fmt.Errorf("vm %s: --ctl is required", subcmd)
+	}
+	return ctl, rest, nil
+}
+
+type vmSnapshotOpts struct {
+	CtlSocket   string
+	OutDir      string
+	LeavePaused bool
+}
+
+func parseVMSnapshot(args []string) (vmSnapshotOpts, error) {
+	var opts vmSnapshotOpts
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--ctl":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm snapshot: --ctl needs a path")
+			}
+			opts.CtlSocket, i = args[i+1], i+1
+		case "--out":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm snapshot: --out needs a directory")
+			}
+			opts.OutDir, i = args[i+1], i+1
+		case "--leave-paused":
+			opts.LeavePaused = true
+		default:
+			return opts, fmt.Errorf("vm snapshot: unknown flag %q", args[i])
+		}
+	}
+	if opts.CtlSocket == "" || opts.OutDir == "" {
+		return opts, fmt.Errorf("usage: forkbox vm snapshot --ctl PATH --out DIR [--leave-paused]")
+	}
+	return opts, nil
+}
+
+type vmRestoreOpts struct {
+	SnapshotDir string
+	VsockSocket string
+	CtlSocket   string
+	GuestCID    uint64
+	DiskBase    string
+	DiskOverlay string
+}
+
+func parseVMRestore(args []string) (vmRestoreOpts, error) {
+	if len(args) < 1 {
+		return vmRestoreOpts{}, fmt.Errorf("usage: forkbox vm restore SNAPSHOT_DIR [--vsock-sock PATH] [--ctl-sock PATH] [--cid N] [--disk-base PATH] [--disk-overlay PATH]")
+	}
+	opts := vmRestoreOpts{SnapshotDir: args[0]}
+	for i := 1; i < len(args); i++ {
+		switch args[i] {
+		case "--vsock-sock":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm restore: --vsock-sock needs a path")
+			}
+			opts.VsockSocket, i = args[i+1], i+1
+		case "--ctl-sock":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm restore: --ctl-sock needs a path")
+			}
+			opts.CtlSocket, i = args[i+1], i+1
+		case "--cid":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm restore: --cid needs a number")
+			}
+			v, err := strconv.ParseUint(args[i+1], 10, 64)
+			if err != nil || v < 3 {
+				return opts, fmt.Errorf("vm restore: --cid must be an integer >= 3")
+			}
+			opts.GuestCID, i = v, i+1
+		case "--disk-base":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm restore: --disk-base needs a path")
+			}
+			opts.DiskBase, i = args[i+1], i+1
+		case "--disk-overlay":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm restore: --disk-overlay needs a path")
+			}
+			opts.DiskOverlay, i = args[i+1], i+1
+		default:
+			return opts, fmt.Errorf("vm restore: unknown flag %q", args[i])
+		}
+	}
+	return opts, nil
+}
+
+type vmForkOpts struct {
+	SnapshotDir string
+	Count       int
+	OutDir      string
+	StartCID    uint64
+}
+
+func parseVMFork(args []string) (vmForkOpts, error) {
+	if len(args) < 1 {
+		return vmForkOpts{}, fmt.Errorf("usage: forkbox vm fork SNAPSHOT_DIR --count N --dir OUTDIR [--start-cid N]")
+	}
+	opts := vmForkOpts{
+		SnapshotDir: args[0],
+		Count:       1,
+		StartCID:    10,
+	}
+	for i := 1; i < len(args); i++ {
+		switch args[i] {
+		case "--count":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm fork: --count needs a number")
+			}
+			v, err := strconv.Atoi(args[i+1])
+			if err != nil || v <= 0 {
+				return opts, fmt.Errorf("vm fork: --count must be a positive integer")
+			}
+			opts.Count, i = v, i+1
+		case "--dir":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm fork: --dir needs a directory")
+			}
+			opts.OutDir, i = args[i+1], i+1
+		case "--start-cid":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm fork: --start-cid needs a number")
+			}
+			v, err := strconv.ParseUint(args[i+1], 10, 64)
+			if err != nil || v < 3 {
+				return opts, fmt.Errorf("vm fork: --start-cid must be an integer >= 3")
+			}
+			opts.StartCID, i = v, i+1
+		default:
+			return opts, fmt.Errorf("vm fork: unknown flag %q", args[i])
+		}
+	}
+	if opts.OutDir == "" {
+		return opts, fmt.Errorf("vm fork: --dir is required")
+	}
+	return opts, nil
+}
+
+type vmReseedOpts struct {
+	Socket    string
+	Hostname  string
+	SyncClock bool
+}
+
+func parseVMReseed(args []string) (vmReseedOpts, error) {
+	var opts vmReseedOpts
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--socket":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm reseed: --socket needs a path")
+			}
+			opts.Socket, i = args[i+1], i+1
+		case "--hostname":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm reseed: --hostname needs a name")
+			}
+			opts.Hostname, i = args[i+1], i+1
+		case "--sync-clock":
+			opts.SyncClock = true
+		default:
+			return opts, fmt.Errorf("vm reseed: unknown flag %q", args[i])
+		}
+	}
+	if opts.Socket == "" {
+		return opts, fmt.Errorf("vm reseed: --socket is required")
 	}
 	return opts, nil
 }

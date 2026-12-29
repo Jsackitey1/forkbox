@@ -38,6 +38,10 @@ const (
 
 	VsockShutdownRecv uint32 = 1 << 0
 	VsockShutdownSend uint32 = 1 << 1
+
+	// VIRTIO_VSOCK_EVENT_TRANSPORT_RESET tells the guest driver to drop
+	// pre-snapshot sockets after a VM restore/fork (Virtio 1.2 §5.10.6.7).
+	VsockEventTransportReset uint32 = 0
 )
 
 // VsockHeader mirrors struct virtio_vsock_hdr (44 bytes, little-endian).
@@ -487,6 +491,38 @@ func (c *VsockConn) Close() error {
 	c.vsock.mu.Unlock()
 	c.vsock.flushRXIfAttached()
 	return nil
+}
+
+// EmitTransportReset delivers a VIRTIO_VSOCK_EVENT_TRANSPORT_RESET event
+// on queue 2 (eventq) so a restored/forked Linux guest drops stale
+// pre-snapshot connections and re-reads config (new guest CID).
+func (v *Vsock) EmitTransportReset() bool {
+	t := v.Transport
+	if t == nil {
+		return false
+	}
+	evQ := t.Queue(vsockQueueEvent)
+	if evQ == nil {
+		return false
+	}
+	v.mu.Lock()
+	chain, ok, err := evQ.Pop(t.Mem)
+	if err != nil || !ok {
+		v.mu.Unlock()
+		return false
+	}
+	var ev [4]byte
+	binary.LittleEndian.PutUint32(ev[:], VsockEventTransportReset)
+	written, err := chain.WriteBytes(t.Mem, ev[:])
+	if err == nil {
+		err = evQ.PushUsed(t.Mem, chain.Head, written)
+	}
+	v.mu.Unlock()
+	if err != nil {
+		return false
+	}
+	t.NotifyUsed()
+	return true
 }
 
 // ServeUnixBridge listens on a host Unix domain socket at socketPath and

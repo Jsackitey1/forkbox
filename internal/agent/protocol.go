@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -30,19 +31,23 @@ const (
 	OpExec      = "exec"
 	OpWriteFile = "write_file"
 	OpReadFile  = "read_file"
+	OpReseed    = "reseed"
 )
 
 // Request is one host -> guest RPC frame.
 type Request struct {
-	Op    string   `json:"op"`
-	Cmd   string   `json:"cmd,omitempty"`
-	Args  []string `json:"args,omitempty"`
-	Env   []string `json:"env,omitempty"`
-	Dir   string   `json:"dir,omitempty"`
-	Stdin []byte   `json:"stdin,omitempty"`
-	Path  string   `json:"path,omitempty"`
-	Data  []byte   `json:"data,omitempty"`
-	Mode  uint32   `json:"mode,omitempty"`
+	Op       string   `json:"op"`
+	Cmd      string   `json:"cmd,omitempty"`
+	Args     []string `json:"args,omitempty"`
+	Env      []string `json:"env,omitempty"`
+	Dir      string   `json:"dir,omitempty"`
+	Stdin    []byte   `json:"stdin,omitempty"`
+	Path     string   `json:"path,omitempty"`
+	Data     []byte   `json:"data,omitempty"`
+	Mode     uint32   `json:"mode,omitempty"`
+	Hostname string   `json:"hostname,omitempty"`
+	Entropy  []byte   `json:"entropy,omitempty"`
+	UnixNano int64    `json:"unix_nano,omitempty"`
 }
 
 // HealthInfo reports guest liveness and whether any execs are in flight.
@@ -104,11 +109,15 @@ func ReadFrame(r io.Reader, dst any) error {
 type Server struct {
 	startedAt   time.Time
 	activeExecs atomic.Int64
+	entropyPath string // defaults to /dev/urandom; overridable in tests
 }
 
 // NewServer creates a guest agent server.
 func NewServer() *Server {
-	return &Server{startedAt: time.Now()}
+	return &Server{
+		startedAt:   time.Now(),
+		entropyPath: "/dev/urandom",
+	}
 }
 
 // ServeConn serves sequential RPC requests on conn until EOF or error.
@@ -211,6 +220,38 @@ func (s *Server) Handle(req Request) Response {
 		}
 		return Response{OK: true, Data: data}
 
+	case OpReseed:
+		if len(req.Entropy) > 0 {
+			ep := s.entropyPath
+			if ep == "" {
+				ep = "/dev/urandom"
+			}
+			f, err := os.OpenFile(ep, os.O_WRONLY, 0)
+			if err != nil {
+				return Response{Error: fmt.Sprintf("reseed entropy open %s: %v", ep, err)}
+			}
+			_, werr := f.Write(req.Entropy)
+			cerr := f.Close()
+			if werr != nil {
+				return Response{Error: fmt.Sprintf("reseed entropy write: %v", werr)}
+			}
+			if cerr != nil {
+				return Response{Error: fmt.Sprintf("reseed entropy close: %v", cerr)}
+			}
+		}
+		if req.Hostname != "" {
+			if err := syscall.Sethostname([]byte(req.Hostname)); err != nil {
+				return Response{Error: fmt.Sprintf("reseed hostname: %v", err)}
+			}
+		}
+		if req.UnixNano > 0 {
+			tv := syscall.NsecToTimeval(req.UnixNano)
+			if err := syscall.Settimeofday(&tv); err != nil {
+				return Response{Error: fmt.Sprintf("reseed clock: %v", err)}
+			}
+		}
+		return Response{OK: true}
+
 	default:
 		return Response{Error: fmt.Sprintf("unknown op %q", req.Op)}
 	}
@@ -267,4 +308,16 @@ func (c *Client) ReadFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	return resp.Data, nil
+}
+
+// Reseed mixes fresh host entropy into the guest CSPRNG and optionally
+// updates the guest hostname and wall clock after a VM fork/restore.
+func (c *Client) Reseed(hostname string, entropy []byte, unixNano int64) error {
+	_, err := c.Call(Request{
+		Op:       OpReseed,
+		Hostname: hostname,
+		Entropy:  entropy,
+		UnixNano: unixNano,
+	})
+	return err
 }

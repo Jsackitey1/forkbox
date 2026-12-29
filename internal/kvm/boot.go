@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -60,7 +61,7 @@ const (
 	serialIRQ = 4 // COM1 is ISA IRQ 4
 )
 
-// LinuxConfig configures a Stage 3/4 Linux microVM boot.
+// LinuxConfig configures a Stage 3/4/5 Linux microVM boot.
 type LinuxConfig struct {
 	Kernel       []byte
 	Initrd       []byte
@@ -70,6 +71,7 @@ type LinuxConfig struct {
 	DiskReadOnly bool
 	DisableRNG   bool   // when false (default), attaches virtio-rng
 	VsockSocket  string // optional host Unix socket bridging to guest AF_VSOCK agent
+	CtlSocket    string // optional host Unix socket for live pause/resume/snapshot
 	GuestCID     uint64 // defaults to virtio.DefaultGuestCID (3)
 	Out          io.Writer
 	In           io.Reader // optional: when non-nil, bytes are fed into COM1 RX
@@ -289,6 +291,24 @@ func (v *VCPU) RunLinux(vm *VM, bus *virtio.Bus, out io.Writer, in io.Reader) (E
 			_ = vm.PulseIRQ(serialIRQ)
 		},
 	}
+	return v.runLinuxWithState(vm, bus, serial, "", "", in)
+}
+
+func (v *VCPU) runLinuxWithState(vm *VM, bus *virtio.Bus, serial *Serial, diskPath, ctlSocket string, in io.Reader) (Exit, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	var ctl *vcpuController
+	if ctlSocket != "" {
+		ctl = newVCPUController(vm, v, serial, bus, diskPath)
+		ctl.setTID(syscall.Gettid())
+		defer ctl.markExited()
+		cleanup, err := ServeVMCtl(ctlSocket, ctl)
+		if err != nil {
+			return Exit{}, err
+		}
+		defer cleanup()
+	}
 
 	if in != nil {
 		done := make(chan struct{})
@@ -313,6 +333,9 @@ func (v *VCPU) RunLinux(vm *VM, bus *virtio.Bus, out io.Writer, in io.Reader) (E
 	}
 
 	for {
+		if ctl != nil {
+			ctl.waitIfPaused()
+		}
 		if _, err := ioctl(int(v.f.Fd()), ioctlRun, 0); err != nil {
 			if err == syscall.EINTR {
 				continue
@@ -326,6 +349,8 @@ func (v *VCPU) RunLinux(vm *VM, bus *virtio.Bus, out io.Writer, in io.Reader) (E
 		switch exit.Reason {
 		case ExitHLT, ExitShutdown:
 			return exit, nil
+		case ExitIntr:
+			continue
 		case ExitIO:
 			shutdown, err := handleLinuxIO(serial, exit)
 			if err != nil {
@@ -444,5 +469,11 @@ func BootLinux(cfg LinuxConfig) (Exit, error) {
 		return Exit{}, err
 	}
 
-	return vcpu.RunLinux(vm, bus, cfg.Out, cfg.In)
+	serial := &Serial{
+		Out: cfg.Out,
+		OnIRQ: func() {
+			_ = vm.PulseIRQ(serialIRQ)
+		},
+	}
+	return vcpu.runLinuxWithState(vm, bus, serial, cfg.DiskPath, cfg.CtlSocket, cfg.In)
 }

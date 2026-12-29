@@ -30,13 +30,25 @@ const (
 	ioctlSetIdentityMapAddr  = 0x4008AE48 // _IOW(KVMIO, 0x48, 8 bytes) on VM fd
 	ioctlCreateIRQChip       = 0xAE60     // _IO(KVMIO, 0x60) on VM fd
 	ioctlIRQLine             = 0x4008AE61 // _IOW(KVMIO, 0x61, 8 bytes) on VM fd
+	ioctlGetIRQChip          = 0xC208AE62 // _IOWR(KVMIO, 0x62, 520 bytes) on VM fd
+	ioctlSetIRQChip          = 0x8208AE63 // _IOR(KVMIO, 0x63, 520 bytes) on VM fd (historic Linux quirk)
 	ioctlCreatePIT2          = 0x4040AE77 // _IOW(KVMIO, 0x77, 64 bytes) on VM fd
+	ioctlSetClock            = 0x4030AE7B // _IOW(KVMIO, 0x7B, 48 bytes) on VM fd
+	ioctlGetClock            = 0x8030AE7C // _IOR(KVMIO, 0x7C, 48 bytes) on VM fd
 	ioctlRun                 = 0xAE80     // _IO(KVMIO, 0x80) on vCPU fd
 	ioctlGetRegs             = 0x8090AE81 // _IOR(KVMIO, 0x81, 144 bytes)
 	ioctlSetRegs             = 0x4090AE82 // _IOW(KVMIO, 0x82, 144 bytes)
 	ioctlGetSRegs            = 0x8138AE83 // _IOR(KVMIO, 0x83, 312 bytes)
 	ioctlSetSRegs            = 0x4138AE84 // _IOW(KVMIO, 0x84, 312 bytes)
+	ioctlGetMSRs             = 0xC008AE88 // _IOWR(KVMIO, 0x88, 8 bytes) on vCPU fd
+	ioctlSetMSRs             = 0x4008AE89 // _IOW(KVMIO, 0x89, 8 bytes) on vCPU fd
+	ioctlGetLAPIC            = 0x8400AE8E // _IOR(KVMIO, 0x8E, 1024 bytes) on vCPU fd
+	ioctlSetLAPIC            = 0x4400AE8F // _IOW(KVMIO, 0x8F, 1024 bytes) on vCPU fd
 	ioctlSetCPUID2           = 0x4008AE90 // _IOW(KVMIO, 0x90, 8 bytes) on vCPU fd
+	ioctlGetMPState          = 0x8004AE98 // _IOR(KVMIO, 0x98, 4 bytes) on vCPU fd
+	ioctlSetMPState          = 0x4004AE99 // _IOW(KVMIO, 0x99, 4 bytes) on vCPU fd
+	ioctlGetPIT2             = 0x8070AE9F // _IOR(KVMIO, 0x9F, 112 bytes) on VM fd
+	ioctlSetPIT2             = 0x4070AEA0 // _IOW(KVMIO, 0xA0, 112 bytes) on VM fd
 )
 
 // x86 KVM special physical addresses in the PCI/MMIO hole below 4 GiB.
@@ -176,8 +188,23 @@ type VM struct {
 	regions regionSet
 }
 
-// CreateVM creates a VM with memSize bytes of guest RAM.
+// CreateVM creates a VM with memSize bytes of anonymous guest RAM.
 func (k *KVM) CreateVM(memSize int) (*VM, error) {
+	return k.createVM(memSize, nil)
+}
+
+// CreateVMFromMemoryFile creates a VM whose guest RAM is mapped
+// MAP_PRIVATE from memFile (copy-on-write snapshot restore). Unmodified
+// pages are shared across all restored forks; guest writes fault in
+// private pages on demand.
+func (k *KVM) CreateVMFromMemoryFile(memFile *os.File, memSize int) (*VM, error) {
+	if memFile == nil {
+		return nil, errors.New("memory snapshot file is nil")
+	}
+	return k.createVM(memSize, memFile)
+}
+
+func (k *KVM) createVM(memSize int, memFile *os.File) (*VM, error) {
 	if memSize <= 0 || memSize%4096 != 0 {
 		return nil, fmt.Errorf("guest RAM size %d is not a positive multiple of 4096", memSize)
 	}
@@ -189,9 +216,15 @@ func (k *KVM) CreateVM(memSize int) (*VM, error) {
 		return nil, fmt.Errorf("KVM_CREATE_VM: %w", err)
 	}
 	vm := &VM{kvm: k, f: os.NewFile(fd, "kvm-vm")}
-	mem, err := syscall.Mmap(-1, 0, memSize,
-		syscall.PROT_READ|syscall.PROT_WRITE,
-		syscall.MAP_PRIVATE|syscall.MAP_ANONYMOUS)
+
+	var mem []byte
+	if memFile != nil {
+		mem, err = MapMemoryPrivate(memFile, memSize)
+	} else {
+		mem, err = syscall.Mmap(-1, 0, memSize,
+			syscall.PROT_READ|syscall.PROT_WRITE,
+			syscall.MAP_PRIVATE|syscall.MAP_ANONYMOUS)
+	}
 	if err != nil {
 		vm.f.Close()
 		return nil, fmt.Errorf("mmap guest RAM: %w", err)
@@ -213,6 +246,18 @@ func (k *KVM) CreateVM(memSize int) (*VM, error) {
 		return nil, fmt.Errorf("KVM_SET_USER_MEMORY_REGION: %w", err)
 	}
 	return vm, nil
+}
+
+// MapMemoryPrivate maps size bytes of file with PROT_READ|PROT_WRITE and
+// MAP_PRIVATE so unmodified pages are shared across processes while
+// writes remain private (copy-on-write).
+func MapMemoryPrivate(f *os.File, size int) ([]byte, error) {
+	if size <= 0 || size%4096 != 0 {
+		return nil, fmt.Errorf("map size %d is not a positive multiple of 4096", size)
+	}
+	return syscall.Mmap(int(f.Fd()), 0, size,
+		syscall.PROT_READ|syscall.PROT_WRITE,
+		syscall.MAP_PRIVATE)
 }
 
 // irqLevel mirrors struct kvm_irq_level (8 bytes).
@@ -288,6 +333,125 @@ func (vm *VM) PulseIRQ(irq uint32) error {
 		return err
 	}
 	return vm.SetIRQLine(irq, 0)
+}
+
+// irqChip mirrors struct kvm_irqchip (520 bytes: chip_id + pad + 512B union).
+type irqChip struct {
+	ChipID uint32
+	Pad    uint32
+	Chip   [512]byte
+}
+
+// clockData mirrors struct kvm_clock_data (48 bytes).
+type clockData struct {
+	Clock uint64
+	Flags uint32
+	Pad   [9]uint32
+}
+
+// pitChannelState mirrors struct kvm_pit_channel_state (24 bytes).
+type pitChannelState struct {
+	Count         uint32
+	LatchedCount  uint16
+	CountLatched  uint8
+	StatusLatched uint8
+	Status        uint8
+	ReadState     uint8
+	WriteState    uint8
+	WriteLatch    uint8
+	RWMode        uint8
+	Mode          uint8
+	BCD           uint8
+	Gate          uint8
+	CountLoadTime int64
+}
+
+// pitState2 mirrors struct kvm_pit_state2 (112 bytes).
+type pitState2 struct {
+	Channels [3]pitChannelState
+	Flags    uint32
+	Reserved [9]uint32
+}
+
+// lapicState mirrors struct kvm_lapic_state (1024 bytes).
+type lapicState struct {
+	Regs [1024]byte
+}
+
+// mpState mirrors struct kvm_mp_state (4 bytes).
+type mpState struct {
+	State uint32
+}
+
+// msrHeader mirrors struct kvm_msrs fixed header (8 bytes).
+type msrHeader struct {
+	NMSRs uint32
+	Pad   uint32
+}
+
+// msrEntry mirrors struct kvm_msr_entry (16 bytes).
+type msrEntry struct {
+	Index    uint32
+	Reserved uint32
+	Data     uint64
+}
+
+// savedMSRIndices lists the architectural x86-64 MSRs required to
+// resume a Linux 64-bit guest across snapshot/restore.
+var savedMSRIndices = []uint32{
+	0x00000010, // IA32_TSC
+	0x00000174, // IA32_SYSENTER_CS
+	0x00000175, // IA32_SYSENTER_ESP
+	0x00000176, // IA32_SYSENTER_EIP
+	0x00000277, // IA32_PAT
+	0xC0000080, // IA32_EFER
+	0xC0000081, // IA32_STAR
+	0xC0000082, // IA32_LSTAR
+	0xC0000083, // IA32_CSTAR
+	0xC0000084, // IA32_FMASK
+	0xC0000100, // IA32_FS_BASE
+	0xC0000101, // IA32_GS_BASE
+	0xC0000102, // IA32_KERNEL_GS_BASE
+}
+
+const maxSavedMSRs = 32
+
+type msrList struct {
+	msrHeader
+	Entries [maxSavedMSRs]msrEntry
+}
+
+func (vm *VM) getIRQChip(chipID uint32) (irqChip, error) {
+	c := irqChip{ChipID: chipID}
+	_, err := ioctl(int(vm.f.Fd()), ioctlGetIRQChip, uintptr(unsafe.Pointer(&c)))
+	return c, err
+}
+
+func (vm *VM) setIRQChip(c irqChip) error {
+	_, err := ioctl(int(vm.f.Fd()), ioctlSetIRQChip, uintptr(unsafe.Pointer(&c)))
+	return err
+}
+
+func (vm *VM) getClock() (clockData, error) {
+	var c clockData
+	_, err := ioctl(int(vm.f.Fd()), ioctlGetClock, uintptr(unsafe.Pointer(&c)))
+	return c, err
+}
+
+func (vm *VM) setClock(c clockData) error {
+	_, err := ioctl(int(vm.f.Fd()), ioctlSetClock, uintptr(unsafe.Pointer(&c)))
+	return err
+}
+
+func (vm *VM) getPIT2() (pitState2, error) {
+	var p pitState2
+	_, err := ioctl(int(vm.f.Fd()), ioctlGetPIT2, uintptr(unsafe.Pointer(&p)))
+	return p, err
+}
+
+func (vm *VM) setPIT2(p pitState2) error {
+	_, err := ioctl(int(vm.f.Fd()), ioctlSetPIT2, uintptr(unsafe.Pointer(&p)))
+	return err
 }
 
 // Close unmaps guest RAM and releases the VM fd.
@@ -402,6 +566,69 @@ func (v *VCPU) Close() error {
 		v.run = nil
 	}
 	return v.f.Close()
+}
+
+func (v *VCPU) getLAPIC() (lapicState, error) {
+	var l lapicState
+	_, err := ioctl(int(v.f.Fd()), ioctlGetLAPIC, uintptr(unsafe.Pointer(&l)))
+	return l, err
+}
+
+func (v *VCPU) setLAPIC(l lapicState) error {
+	_, err := ioctl(int(v.f.Fd()), ioctlSetLAPIC, uintptr(unsafe.Pointer(&l)))
+	return err
+}
+
+func (v *VCPU) getMPState() (mpState, error) {
+	var m mpState
+	_, err := ioctl(int(v.f.Fd()), ioctlGetMPState, uintptr(unsafe.Pointer(&m)))
+	return m, err
+}
+
+func (v *VCPU) setMPState(m mpState) error {
+	_, err := ioctl(int(v.f.Fd()), ioctlSetMPState, uintptr(unsafe.Pointer(&m)))
+	return err
+}
+
+func (v *VCPU) getMSRs(indices []uint32) ([]msrEntry, error) {
+	if len(indices) > maxSavedMSRs {
+		return nil, fmt.Errorf("too many MSRs: %d > %d", len(indices), maxSavedMSRs)
+	}
+	var list msrList
+	list.NMSRs = uint32(len(indices))
+	for i, idx := range indices {
+		list.Entries[i].Index = idx
+	}
+	if _, err := ioctl(int(v.f.Fd()), ioctlGetMSRs, uintptr(unsafe.Pointer(&list))); err != nil {
+		return nil, err
+	}
+	out := make([]msrEntry, len(indices))
+	copy(out, list.Entries[:len(indices)])
+	return out, nil
+}
+
+func (v *VCPU) setMSRs(entries []msrEntry) error {
+	if len(entries) > maxSavedMSRs {
+		return fmt.Errorf("too many MSRs: %d > %d", len(entries), maxSavedMSRs)
+	}
+	var list msrList
+	list.NMSRs = uint32(len(entries))
+	copy(list.Entries[:], entries)
+	_, err := ioctl(int(v.f.Fd()), ioctlSetMSRs, uintptr(unsafe.Pointer(&list)))
+	return err
+}
+
+// setImmediateExit sets kvm_run.immediate_exit (byte offset 1) so an
+// in-flight KVM_RUN exits promptly when pausing or shutting down.
+func (v *VCPU) setImmediateExit(on bool) {
+	if len(v.run) < 2 {
+		return
+	}
+	if on {
+		v.run[1] = 1
+	} else {
+		v.run[1] = 0
+	}
 }
 
 func (v *VCPU) getRegs() (regs, error) {

@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -60,5 +61,40 @@ func TestAgentClientServerRoundTrip(t *testing.T) {
 	cConn.Close()
 	if err := <-done; err != nil {
 		t.Errorf("ServeConn returned error on clean EOF: %v", err)
+	}
+}
+
+func TestAgentReseedEntropy(t *testing.T) {
+	cConn, sConn := net.Pipe()
+	defer cConn.Close()
+	defer sConn.Close()
+
+	entropyFile := filepath.Join(t.TempDir(), "urandom")
+	if err := os.WriteFile(entropyFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServer()
+	srv.entropyPath = entropyFile
+	done := make(chan error, 1)
+	go func() {
+		done <- srv.ServeConn(sConn)
+	}()
+
+	seed := []byte("fresh-host-entropy-for-fork-0001")
+	if err := NewClient(cConn).Reseed("", seed, 0); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(entropyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, seed) {
+		t.Errorf("entropy sink got %q, want %q", got, seed)
+	}
+
+	cConn.Close()
+	if err := <-done; err != nil {
+		t.Errorf("ServeConn returned error: %v", err)
 	}
 }

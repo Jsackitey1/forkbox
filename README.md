@@ -91,6 +91,12 @@ Run a flat 16-bit real-mode binary guest or boot a 64-bit Linux `bzImage` with `
 ./forkbox vm exec --socket /tmp/forkbox-vm.sock -- uname -a
 ./forkbox vm push --socket /tmp/forkbox-vm.sock ./local.txt /tmp/remote.txt
 ./forkbox vm pull --socket /tmp/forkbox-vm.sock /tmp/remote.txt ./downloaded.txt
+
+# Snapshot a running VM and fork copy-on-write clones (MAP_PRIVATE RAM + CoW disk overlays)
+./forkbox vm snapshot --ctl /tmp/forkbox-vm.ctl --out ./vm-snap
+./forkbox vm fork ./vm-snap --count 16 --dir /tmp/forkbox-forks
+./forkbox vm reseed --socket /tmp/forkbox-forks/fork-0.sock --hostname fork-0 --sync-clock
+./forkbox vm mem <pid1> <pid2> ...
 ```
 
 Build the static Linux `x86_64` guest agent binary (`cmd/forkbox-agent`) for inclusion in your guest initramfs with `make build-agent`. Without `/dev/kvm`, `forkbox vm run` and `forkbox vm boot` exit cleanly with code `1`.

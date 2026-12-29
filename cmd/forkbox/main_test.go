@@ -65,3 +65,34 @@ func TestParseVMExec(t *testing.T) {
 		t.Error("expected error when command is missing")
 	}
 }
+
+func TestParseStage5VMFlags(t *testing.T) {
+	snap, err := parseVMSnapshot([]string{"--ctl", "/tmp/vm.ctl", "--out", "/tmp/snap", "--leave-paused"})
+	if err != nil || snap.CtlSocket != "/tmp/vm.ctl" || snap.OutDir != "/tmp/snap" || !snap.LeavePaused {
+		t.Fatalf("parseVMSnapshot: %+v err=%v", snap, err)
+	}
+	if _, err := parseVMSnapshot([]string{"--ctl", "/tmp/vm.ctl"}); err == nil {
+		t.Error("expected error when --out is missing")
+	}
+
+	rest, err := parseVMRestore([]string{
+		"/tmp/snap", "--vsock-sock", "/tmp/f0.sock", "--ctl-sock", "/tmp/f0.ctl",
+		"--cid", "12", "--disk-base", "/tmp/base.img", "--disk-overlay", "/tmp/f0.ovl",
+	})
+	if err != nil || rest.SnapshotDir != "/tmp/snap" || rest.GuestCID != 12 || rest.DiskOverlay != "/tmp/f0.ovl" {
+		t.Fatalf("parseVMRestore: %+v err=%v", rest, err)
+	}
+
+	fk, err := parseVMFork([]string{"/tmp/snap", "--count", "16", "--dir", "/tmp/forks", "--start-cid", "20"})
+	if err != nil || fk.Count != 16 || fk.OutDir != "/tmp/forks" || fk.StartCID != 20 {
+		t.Fatalf("parseVMFork: %+v err=%v", fk, err)
+	}
+	if _, err := parseVMFork([]string{"/tmp/snap", "--count", "0", "--dir", "/tmp/forks"}); err == nil {
+		t.Error("expected error for --count 0")
+	}
+
+	rs, err := parseVMReseed([]string{"--socket", "/tmp/f0.sock", "--hostname", "fork-0", "--sync-clock"})
+	if err != nil || rs.Socket != "/tmp/f0.sock" || rs.Hostname != "fork-0" || !rs.SyncClock {
+		t.Fatalf("parseVMReseed: %+v err=%v", rs, err)
+	}
+}

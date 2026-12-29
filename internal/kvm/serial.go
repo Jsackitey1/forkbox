@@ -64,6 +64,49 @@ type Serial struct {
 	threInt     bool // pending THRE interrupt cleared on IIR read or THR write
 }
 
+// SerialState is the JSON-serializable register state of COM1.
+type SerialState struct {
+	IER         uint8 `json:"ier"`
+	LCR         uint8 `json:"lcr"`
+	MCR         uint8 `json:"mcr"`
+	SCR         uint8 `json:"scr"`
+	DLL         uint8 `json:"dll"`
+	DLM         uint8 `json:"dlm"`
+	FIFOEnabled bool  `json:"fifo_enabled"`
+	THREInt     bool  `json:"thre_int"`
+}
+
+// Snapshot captures COM1's register state for VM snapshot serialization.
+func (s *Serial) Snapshot() SerialState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return SerialState{
+		IER:         s.ier,
+		LCR:         s.lcr,
+		MCR:         s.mcr,
+		SCR:         s.scr,
+		DLL:         s.dll,
+		DLM:         s.dlm,
+		FIFOEnabled: s.fifoEnabled,
+		THREInt:     s.threInt,
+	}
+}
+
+// Restore reloads COM1's register state from a VM snapshot.
+func (s *Serial) Restore(st SerialState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ier = st.IER
+	s.lcr = st.LCR
+	s.mcr = st.MCR
+	s.scr = st.SCR
+	s.dll = st.DLL
+	s.dlm = st.DLM
+	s.fifoEnabled = st.FIFOEnabled
+	s.threInt = st.THREInt
+	s.rx = nil
+}
+
 // EnqueueInput appends host bytes into the UART receive FIFO and fires
 // OnIRQ if RX interrupts are enabled in IER. Safe for concurrent use
 // from a stdin reader goroutine.

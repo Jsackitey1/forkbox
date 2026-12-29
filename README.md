@@ -72,13 +72,21 @@ Detached container state and logs are stored under `$FORKBOX_STATE_DIR` (default
 
 ### Minimal KVM VMM
 
-Run a flat 16-bit real-mode binary guest on a Linux `x86_64` host with `/dev/kvm` (guest COM1 serial output goes to stdout):
+Run a flat 16-bit real-mode binary guest or boot a 64-bit Linux `bzImage` with a BusyBox initramfs on a Linux `x86_64` host with `/dev/kvm` (COM1 serial I/O is wired to stdin/stdout):
 
 ```bash
+# 22-byte flat binary smoke test
 ./forkbox vm run guest/hello.bin
+
+# Direct 64-bit Linux kernel boot to serial console
+./forkbox vm boot \
+  --kernel /path/to/bzImage \
+  --initrd /path/to/initramfs.cpio.gz \
+  --cmdline "console=ttyS0 earlyprintk=serial,ttyS0,115200 reboot=k panic=1 pci=off rdinit=/bin/sh" \
+  --memory-mb 128
 ```
 
-Without `/dev/kvm`, `forkbox vm run` exits cleanly with code `1`. To rebuild `guest/hello.bin` from `guest/hello.S`, see the assembler commands in the header of `guest/hello.S`.
+Without `/dev/kvm`, `forkbox vm run` and `forkbox vm boot` exit cleanly with code `1`. To rebuild `guest/hello.bin` from `guest/hello.S`, see the assembler commands in the header of `guest/hello.S`.
 
 ### Benchmarks
 

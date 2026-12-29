@@ -5,7 +5,7 @@
 // run [--detach [--id ID]] [--rootfs DIR] [--hostname NAME] [--memory-mb N] [--pids-max N] [--cpu-percent N] [--keep-caps] [--no-seccomp] -- cmd [args...] |
 // bench-container [n] | ps | pause ID | resume ID |
 // checkpoint ID [--out DIR] [--leave-paused] | restore DIR [--id ID] |
-// kill ID | bench-pause [n] | vm run IMAGE
+// kill ID | bench-pause [n] | vm run IMAGE | vm boot --kernel BZIMAGE [--initrd FILE] [--cmdline STR] [--memory-mb N]
 package main
 
 import (
@@ -23,7 +23,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: forkbox probe | bench [n] | run [--detach [--id ID]] [run flags] -- cmd [args...] | bench-container [n] | ps | pause ID | resume ID | checkpoint ID [--out DIR] [--leave-paused] | restore DIR [--id ID] | kill ID | bench-pause [n] | vm run IMAGE")
+		fmt.Fprintln(os.Stderr, "usage: forkbox probe | bench [n] | run [--detach [--id ID]] [run flags] -- cmd [args...] | bench-container [n] | ps | pause ID | resume ID | checkpoint ID [--out DIR] [--leave-paused] | restore DIR [--id ID] | kill ID | bench-pause [n] | vm run IMAGE | vm boot --kernel BZIMAGE [--initrd FILE] [--cmdline STR] [--memory-mb N]")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -218,24 +218,67 @@ func main() {
 			os.Exit(1)
 		}
 	case "vm":
-		// Stage 3: run a flat binary guest in a minimal KVM VM.
-		// Serial output goes to stdout; the stopping exit is
-		// reported on stderr so guest output stays clean.
-		if len(os.Args) != 4 || os.Args[2] != "run" {
-			fmt.Fprintln(os.Stderr, "usage: forkbox vm run IMAGE")
+		// Stage 3: run a flat binary guest (`vm run`) or boot a Linux
+		// bzImage (`vm boot`) in a minimal KVM VM. Serial output goes
+		// to stdout; the stopping exit is reported on stderr so guest
+		// output stays clean.
+		if len(os.Args) < 3 {
+			fmt.Fprintln(os.Stderr, "usage: forkbox vm run IMAGE | forkbox vm boot --kernel BZIMAGE [--initrd FILE] [--cmdline STR] [--memory-mb N]")
 			os.Exit(2)
 		}
-		image, err := os.ReadFile(os.Args[3])
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "vm:", err)
-			os.Exit(1)
+		switch os.Args[2] {
+		case "run":
+			if len(os.Args) != 4 {
+				fmt.Fprintln(os.Stderr, "usage: forkbox vm run IMAGE")
+				os.Exit(2)
+			}
+			image, err := os.ReadFile(os.Args[3])
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "vm:", err)
+				os.Exit(1)
+			}
+			exit, err := kvm.RunImage(image, os.Stdout)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "vm:", err)
+				os.Exit(1)
+			}
+			fmt.Fprintf(os.Stderr, "vm: guest stopped: %s\n", exit.Reason)
+		case "boot":
+			opts, err := parseVMBoot(os.Args[3:])
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+			kernel, err := os.ReadFile(opts.KernelPath)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "vm:", err)
+				os.Exit(1)
+			}
+			var initrd []byte
+			if opts.InitrdPath != "" {
+				initrd, err = os.ReadFile(opts.InitrdPath)
+				if err != nil {
+					fmt.Fprintln(os.Stderr, "vm:", err)
+					os.Exit(1)
+				}
+			}
+			exit, err := kvm.BootLinux(kvm.LinuxConfig{
+				Kernel:     kernel,
+				Initrd:     initrd,
+				Cmdline:    opts.Cmdline,
+				MemorySize: opts.MemoryMB << 20,
+				Out:        os.Stdout,
+				In:         os.Stdin,
+			})
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "vm:", err)
+				os.Exit(1)
+			}
+			fmt.Fprintf(os.Stderr, "vm: guest stopped: %s\n", exit.Reason)
+		default:
+			fmt.Fprintln(os.Stderr, "usage: forkbox vm run IMAGE | forkbox vm boot --kernel BZIMAGE [--initrd FILE] [--cmdline STR] [--memory-mb N]")
+			os.Exit(2)
 		}
-		exit, err := kvm.RunImage(image, os.Stdout)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "vm:", err)
-			os.Exit(1)
-		}
-		fmt.Fprintf(os.Stderr, "vm: guest stopped: %s\n", exit.Reason)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", os.Args[1])
 		os.Exit(2)
@@ -296,6 +339,54 @@ func parseRun(args []string) (container.Config, bool, string, error) {
 		}
 	}
 	return cfg, detach, id, cfg.Validate()
+}
+
+type vmBootOpts struct {
+	KernelPath string
+	InitrdPath string
+	Cmdline    string
+	MemoryMB   int
+}
+
+func parseVMBoot(args []string) (vmBootOpts, error) {
+	opts := vmBootOpts{
+		Cmdline:  kvm.DefaultLinuxCmdline,
+		MemoryMB: kvm.DefaultLinuxMemorySize >> 20,
+	}
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--kernel":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm boot: --kernel needs a file path")
+			}
+			opts.KernelPath, i = args[i+1], i+1
+		case "--initrd":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm boot: --initrd needs a file path")
+			}
+			opts.InitrdPath, i = args[i+1], i+1
+		case "--cmdline":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm boot: --cmdline needs a string")
+			}
+			opts.Cmdline, i = args[i+1], i+1
+		case "--memory-mb":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("vm boot: --memory-mb needs a number")
+			}
+			v, err := strconv.Atoi(args[i+1])
+			if err != nil || v < 16 {
+				return opts, fmt.Errorf("vm boot: --memory-mb must be an integer >= 16")
+			}
+			opts.MemoryMB, i = v, i+1
+		default:
+			return opts, fmt.Errorf("vm boot: unknown flag %q", args[i])
+		}
+	}
+	if opts.KernelPath == "" {
+		return opts, fmt.Errorf("vm boot: --kernel is required")
+	}
+	return opts, nil
 }
 
 // benchPause times pause and resume separately on one sleeping

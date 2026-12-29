@@ -18,19 +18,39 @@ import (
 )
 
 // KVM ioctl numbers, from include/uapi/linux/kvm.h (KVMIO = 0xAE).
-// _IO(nr) = 0xAE<<8|nr; _IOR/_IOW add direction and struct size.
+// _IO(nr) = 0xAE<<8|nr; _IOR/_IOW/_IOWR add direction and struct size.
 const (
 	ioctlGetAPIVersion       = 0xAE00     // _IO(KVMIO, 0x00)
 	ioctlCreateVM            = 0xAE01     // _IO(KVMIO, 0x01)
 	ioctlGetVCPUMapSize      = 0xAE04     // _IO(KVMIO, 0x04)
+	ioctlGetSupportedCPUID   = 0xC008AE05 // _IOWR(KVMIO, 0x05, 8 bytes)
 	ioctlCreateVCPU          = 0xAE41     // _IO(KVMIO, 0x41) on VM fd
 	ioctlSetUserMemoryRegion = 0x4020AE46 // _IOW(KVMIO, 0x46, 32 bytes)
+	ioctlSetTSSAddr          = 0xAE47     // _IO(KVMIO, 0x47) on VM fd
+	ioctlSetIdentityMapAddr  = 0x4008AE48 // _IOW(KVMIO, 0x48, 8 bytes) on VM fd
+	ioctlCreateIRQChip       = 0xAE60     // _IO(KVMIO, 0x60) on VM fd
+	ioctlIRQLine             = 0x4008AE61 // _IOW(KVMIO, 0x61, 8 bytes) on VM fd
+	ioctlCreatePIT2          = 0x4040AE77 // _IOW(KVMIO, 0x77, 64 bytes) on VM fd
 	ioctlRun                 = 0xAE80     // _IO(KVMIO, 0x80) on vCPU fd
 	ioctlGetRegs             = 0x8090AE81 // _IOR(KVMIO, 0x81, 144 bytes)
 	ioctlSetRegs             = 0x4090AE82 // _IOW(KVMIO, 0x82, 144 bytes)
 	ioctlGetSRegs            = 0x8138AE83 // _IOR(KVMIO, 0x83, 312 bytes)
 	ioctlSetSRegs            = 0x4138AE84 // _IOW(KVMIO, 0x84, 312 bytes)
+	ioctlSetCPUID2           = 0x4008AE90 // _IOW(KVMIO, 0x90, 8 bytes) on vCPU fd
 )
+
+// x86 KVM special physical addresses in the PCI/MMIO hole below 4 GiB.
+const (
+	identityMapAddr = 0xFFFBC000
+	tssAddr         = 0xFFFBD000
+	maxLowMemSize   = 0xE0000000 // 3.5 GiB ceiling below the MMIO/APIC hole
+)
+
+// pitSpeakerDummy disables the legacy PC speaker in KVM_CREATE_PIT2.
+const pitSpeakerDummy = 1
+
+// maxCPUIDEntries is the capacity allocated for KVM_GET_SUPPORTED_CPUID.
+const maxCPUIDEntries = 256
 
 // apiVersion is the only KVM API version that exists; anything else
 // means the device is not KVM as we know it.
@@ -161,6 +181,9 @@ func (k *KVM) CreateVM(memSize int) (*VM, error) {
 	if memSize <= 0 || memSize%4096 != 0 {
 		return nil, fmt.Errorf("guest RAM size %d is not a positive multiple of 4096", memSize)
 	}
+	if uint64(memSize) > maxLowMemSize {
+		return nil, fmt.Errorf("guest RAM size %d exceeds 3.5 GiB low-memory limit (%d)", memSize, maxLowMemSize)
+	}
 	fd, err := ioctl(int(k.f.Fd()), ioctlCreateVM, 0)
 	if err != nil {
 		return nil, fmt.Errorf("KVM_CREATE_VM: %w", err)
@@ -190,6 +213,81 @@ func (k *KVM) CreateVM(memSize int) (*VM, error) {
 		return nil, fmt.Errorf("KVM_SET_USER_MEMORY_REGION: %w", err)
 	}
 	return vm, nil
+}
+
+// irqLevel mirrors struct kvm_irq_level (8 bytes).
+type irqLevel struct {
+	IRQ   uint32
+	Level uint32
+}
+
+// pitConfig mirrors struct kvm_pit_config (64 bytes).
+type pitConfig struct {
+	Flags uint32
+	Pad   [15]uint32
+}
+
+// cpuidHeader mirrors the fixed header of struct kvm_cpuid2 (8 bytes).
+type cpuidHeader struct {
+	Nent    uint32
+	Padding uint32
+}
+
+// cpuidEntry2 mirrors struct kvm_cpuid_entry2 (40 bytes).
+type cpuidEntry2 struct {
+	Function uint32
+	Index    uint32
+	Flags    uint32
+	EAX      uint32
+	EBX      uint32
+	ECX      uint32
+	EDX      uint32
+	Padding  [3]uint32
+}
+
+// cpuid2 is the fixed-capacity ioctl buffer for KVM_GET_SUPPORTED_CPUID
+// and KVM_SET_CPUID2.
+type cpuid2 struct {
+	cpuidHeader
+	Entries [maxCPUIDEntries]cpuidEntry2
+}
+
+// SetupIRQChipAndPIT configures the in-kernel x86 interrupt controller
+// (PIC, IOAPIC, LAPIC), PIT timer, and required Intel VMX TSS/identity
+// map pages. Must be called before CreateVCPU.
+func (vm *VM) SetupIRQChipAndPIT() error {
+	idAddr := uint64(identityMapAddr)
+	if _, err := ioctl(int(vm.f.Fd()), ioctlSetIdentityMapAddr, uintptr(unsafe.Pointer(&idAddr))); err != nil {
+		return fmt.Errorf("KVM_SET_IDENTITY_MAP_ADDR: %w", err)
+	}
+	if _, err := ioctl(int(vm.f.Fd()), ioctlSetTSSAddr, uintptr(tssAddr)); err != nil {
+		return fmt.Errorf("KVM_SET_TSS_ADDR: %w", err)
+	}
+	if _, err := ioctl(int(vm.f.Fd()), ioctlCreateIRQChip, 0); err != nil {
+		return fmt.Errorf("KVM_CREATE_IRQCHIP: %w", err)
+	}
+	pit := pitConfig{Flags: pitSpeakerDummy}
+	if _, err := ioctl(int(vm.f.Fd()), ioctlCreatePIT2, uintptr(unsafe.Pointer(&pit))); err != nil {
+		return fmt.Errorf("KVM_CREATE_PIT2: %w", err)
+	}
+	return nil
+}
+
+// SetIRQLine sets the level (0 or 1) of an ISA/IOAPIC IRQ line.
+func (vm *VM) SetIRQLine(irq uint32, level uint32) error {
+	l := irqLevel{IRQ: irq, Level: level}
+	if _, err := ioctl(int(vm.f.Fd()), ioctlIRQLine, uintptr(unsafe.Pointer(&l))); err != nil {
+		return fmt.Errorf("KVM_IRQ_LINE(%d, %d): %w", irq, level, err)
+	}
+	return nil
+}
+
+// PulseIRQ triggers an edge-triggered ISA interrupt (assert high then low).
+func (vm *VM) PulseIRQ(irq uint32) error {
+	if err := vm.SetIRQLine(irq, 1); err != nil {
+		return err
+	}
+	return vm.SetIRQLine(irq, 0)
 }
 
 // Close unmaps guest RAM and releases the VM fd.
@@ -264,6 +362,37 @@ func (vm *VM) CreateVCPU(id int) (*VCPU, error) {
 		return nil, fmt.Errorf("mmap kvm_run: %w", err)
 	}
 	return &VCPU{f: os.NewFile(fd, "kvm-vcpu"), run: run}, nil
+}
+
+// filterCPUID prepares host-supported CPUID entries for a guest vCPU:
+// sets the hypervisor-present bit on leaf 1 and assigns the initial
+// APIC ID in EBX[31:24].
+func filterCPUID(entries []cpuidEntry2, vcpuID uint32) {
+	for i := range entries {
+		if entries[i].Function == 1 {
+			// Bit 31 of ECX advertises a hypervisor; EBX[31:24] is initial APIC ID.
+			entries[i].ECX |= 1 << 31
+			entries[i].EBX = (entries[i].EBX & 0x00FFFFFF) | (vcpuID << 24)
+		}
+	}
+}
+
+// SetupCPUID copies host-supported CPUID leaves from /dev/kvm onto this
+// vCPU so Linux sees 64-bit long mode, APIC, TSC, and KVM features.
+func (v *VCPU) SetupCPUID(k *KVM, vcpuID uint32) error {
+	buf := &cpuid2{cpuidHeader: cpuidHeader{Nent: maxCPUIDEntries}}
+	if _, err := ioctl(int(k.f.Fd()), ioctlGetSupportedCPUID, uintptr(unsafe.Pointer(buf))); err != nil {
+		return fmt.Errorf("KVM_GET_SUPPORTED_CPUID: %w", err)
+	}
+	n := int(buf.Nent)
+	if n > len(buf.Entries) {
+		n = len(buf.Entries)
+	}
+	filterCPUID(buf.Entries[:n], vcpuID)
+	if _, err := ioctl(int(v.f.Fd()), ioctlSetCPUID2, uintptr(unsafe.Pointer(buf))); err != nil {
+		return fmt.Errorf("KVM_SET_CPUID2: %w", err)
+	}
+	return nil
 }
 
 // Close unmaps the kvm_run page and releases the vCPU fd.
